@@ -665,7 +665,7 @@ def get_playlist_tracks(playlist_id: str, allow_ugc: bool = False) -> list[Track
 
     yt = _get_ytmusic_client()
     try:
-        raw = yt.get_playlist(playlist_id)
+        raw = yt.get_playlist(playlist_id, limit=None)
     except Exception as e:
         logger.error("YouTube Music get_playlist failed for playlist_id '%s': %s", playlist_id, e)
         raise ValueError(

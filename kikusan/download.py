@@ -815,6 +815,7 @@ def _download_playlist(
     logger.info("Downloading playlist: %s (%d tracks)", playlist_title, len(entries))
 
     # --- LÓGICA GLOBAL PARA PURE_ALBUM (CLI fallback) ---
+    is_compilation_album = False
     if organization_mode == "pure_album":
         unique_artists = set()
         albums = set()
@@ -833,8 +834,8 @@ def _download_playlist(
             else:
                 custom_album_name = playlist_title
 
-    # Es compilación si hay varios artistas o varios álbumes originales
-    is_compilation_album = (album_artist == "Varios Artistas") or (len(albums) > 1)
+        # Es compilación si hay varios artistas o varios álbumes originales
+        is_compilation_album = (album_artist == "Varios Artistas") or (len(albums) > 1)
     # ----------------------------------------------------
 
     downloaded = []
