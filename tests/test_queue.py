@@ -195,7 +195,10 @@ async def test_job_to_dict():
 async def test_worker_processes_job(running_queue_manager):
     """Test that worker processes jobs from the queue."""
     # Mock the download function
-    with patch("kikusan.queue.download") as mock_download:
+    with (
+        patch("kikusan.queue.download") as mock_download,
+        patch("kikusan.queue.apply_download_metadata"),
+    ):
         mock_download.return_value = "/fake/path/song.opus"
 
         job_id = await running_queue_manager.add_job(
@@ -237,6 +240,36 @@ async def test_removed_queued_job_is_never_processed():
         await qm.start()
         await asyncio.sleep(1.2)
         await qm.stop()
+
+
+@pytest.mark.asyncio
+async def test_process_job_applies_clean_track_metadata(tmp_path):
+    qm = QueueManager()
+    job_id = await qm.add_job(
+        video_id="metadata123",
+        title="Clean Song Title",
+        artist="Clean Artist",
+    )
+    job = await qm.get_job(job_id)
+    audio_path = tmp_path / "download.opus"
+    config = Mock(
+        organization_mode="flat",
+        download_dir=tmp_path,
+        filename_template="%(title)s.%(ext)s",
+        use_primary_artist=False,
+        cookie_file_path=None,
+        replaygain=False,
+        web_playlist_name=None,
+    )
+
+    with (
+        patch("kikusan.queue.get_config", return_value=config),
+        patch("kikusan.queue.download", return_value=audio_path),
+        patch("kikusan.queue.apply_download_metadata") as apply_metadata,
+    ):
+        await qm._process_job(job)
+
+    apply_metadata.assert_called_once_with(audio_path, "Clean Song Title", "Clean Artist")
 
 
 @pytest.mark.asyncio

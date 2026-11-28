@@ -1,35 +1,193 @@
-# Fork notes
+# Kikusan fork: technical notes
 
-This is a fork of [dadav/kikusan](https://github.com/dadav/kikusan), which was archived by its owner on 2026-03-30. All credit for the project goes to the original author. The MIT license is kept as is.
+**Canonical fork-specific context. Last reviewed: 2026-11-28.**
 
-The fork exists to keep Kikusan working with current YouTube behaviour. It is maintained on a best-effort basis for personal use.
+Kikusan is a YouTube Music search and download tool with CLI, web, and cron
+workflows. This repository is a personal fork of
+[dadav/kikusan](https://github.com/dadav/kikusan), archived by its owner on
+2026-03-30. The original MIT license and attribution are retained. The fork is
+maintained on a best-effort basis.
 
-## Changes compared to upstream 0.23.1
+See [README.md](./README.md) for user-facing setup and general features.
+Implementation and tests are authoritative when behavior changes.
 
-- **`Dockerfile`**: adds Deno (`COPY --from=denoland/deno:bin /deno /usr/local/bin/deno`). yt-dlp now needs a JavaScript runtime to solve YouTube's challenges. Without it, some formats are missing.
-- **`pyproject.toml`**: `yt-dlp` becomes `yt-dlp[default]`, which pulls in `yt-dlp-ejs`, needed together with the JavaScript runtime.
-- **`uv.lock`**: updated dependencies (yt-dlp 2026.10.26, yt-dlp-ejs 0.8.0).
-- **`kikusan/download.py`**: removes the `extractor_args` override that pinned the YouTube clients to `android`, `web` and `web_safari`.
+## Runtime and upstream differences
 
-## Why
+- Python requirement: `>=3.12`; dependencies and commands are managed with
+  `uv`.
+- The Docker image includes Deno. `yt-dlp[default,deno]` and the JavaScript
+  runtime are used for YouTube extraction challenges.
+- The lockfile currently pins yt-dlp `2026.10.26` and yt-dlp-ejs `0.8.0`.
+  Recheck these versions after dependency updates.
+- `kikusan/download.py` uses yt-dlp's `default` player client with
+  `-tv_downgraded`; `kikusan/yt_dlp_wrapper.py` has alternate retry strategies
+  for ambiguous YouTube extraction failures. This is the current state; older
+  notes that said the client override had been removed are stale.
+- Format selection prefers a compatible audio-only stream to avoid needless
+  re-encoding. Check the actual yt-dlp output when investigating codec or
+  quality regressions.
+- LRCLIB lookups send an application User-Agent, retry transient failures, and
+  avoid caching temporary failures as permanent "no lyrics" results.
 
-With the pinned clients, YouTube only returned the muxed 360p MP4 (format 18) for some videos. Kikusan then extracted its AAC track and re-encoded it to Opus, even though a native Opus stream (format 251) was available.
+When updating yt-dlp, use:
 
-Symptoms of the problem:
+```bash
+uv lock --upgrade-package yt-dlp
+sudo docker compose build --no-cache kikusan-cron
+sudo docker compose up -d kikusan-cron
+```
 
-- `Writing application: Lavc... libopus` in the resulting file (audio was re-encoded)
-- Leftover MP4 container tags (`major_brand: mp42`, `handler_name: ISO Media file produced by Google`)
+## Download metadata cleanup
 
-After the fix, yt-dlp picks the audio-only stream, which is copied without re-encoding (`Writing application: Lavf...`, no MP4 tags).
+`kikusan/metadata_enrichment.py` cleans metadata tags after a download:
 
-## Keeping it working
+- Removes common channel branding from artist names and can infer an artist
+  from a matching artist prefix in the downloaded title.
+- Removes trailing video labels and parenthetical title annotations from the
+  `TITLE` tag; parenthetical text is appended to `COMMENT`, preserving existing
+  comments.
+- Replaces generic/unknown genres when a specific genre is found, looking in
+  this order: iTunes, Deezer, then MusicBrainz.
+- The cleaner changes audio tags, not the physical filename.
 
-YouTube changes often, so yt-dlp needs regular updates:
+Cron playlist downloads call this from `kikusan/cron/sync.py`; queued web
+downloads call it from `kikusan/queue.py`. Cron metadata extraction prefers
+yt-dlp's `artist`, then `creator`, then `uploader`.
 
-    uv lock --upgrade-package yt-dlp
+Focused tests: `tests/test_metadata_enrichment.py` and
+`tests/test_cron_sync.py`.
 
-Then rebuild the Docker image without cache.
+## Navidrome rating purge
 
-## Lyrics resilience (lyrics.py)
+`purge_rating` is supported on both plugin flows and cron playlists. In a
+playlist entry in `cron.yaml`, set an exact rating from 1 to 5:
 
-LRCLIB sometimes answers 503/429. Previously any error was treated as "no lyrics" and cached for 7 days. Now requests send a User-Agent, retry with backoff, pause for 60 seconds if the service stays down, and temporary failures are not cached as negative results.
+```yaml
+playlists:
+  prueba:
+    url: "https://music.youtube.com/playlist?list=PLAYLIST_ID"
+    sync: true
+    schedule: "0 6 * * *"
+    purge_rating: 1
+```
+
+The playlist option is validated by `kikusan/cron/config.py`, stored on
+`PlaylistConfig`, and passed by the scheduler to `kikusan/cron/sync.py`. It
+still runs when the source playlist has no tracks. It requires
+`NAVIDROME_URL`, `NAVIDROME_USER`, and `NAVIDROME_PASSWORD` in the cron
+container.
+
+The purge:
+
+1. Authenticates to Navidrome's native API and pages through rated songs.
+2. Selects songs whose rating equals the configured value and matches them to
+   files in that playlist's saved state by normalized filename or metadata.
+3. Deletes the audio file and its `.lrc` sidecar, while retaining the track in
+   state so it is not downloaded again while still present in the source.
+4. Rebuilds the M3U from paths that still exist and requests a Navidrome scan
+   after successful deletion.
+
+Deletion still respects cross-playlist/plugin references and the configured
+Navidrome `keep` playlist; only the star protection for the rating being
+purged is bypassed. `NAVIDROME_KEEP_PLAYLIST` changes the protected playlist
+name; its default is `keep`. If that playlist is absent, the log says so and
+that particular protection is not active.
+
+The scan request uses the configured `NAVIDROME_USER` via the Subsonic API.
+That account must be authorized to start scans. An HTTP 200 response can still
+contain a Subsonic application error such as code 50; in that case, the files
+may already be deleted, but the scan did not start. The current code does not
+read `NAVIDROME_ADMIN_USER` or `NAVIDROME_ADMIN_PASSWORD` as separate scan
+credentials.
+
+The Last.fm plugin's `purge_rating` is configured inside its plugin `config`.
+Its existing purge path requires `flow_name`; it retains plugin state after
+purging for the same no-redownload behavior.
+
+### Credential handling
+
+Subsonic authentication values (`t` and `s`) can appear in request URLs logged
+by HTTP clients. Redact these values before sharing logs; if exposed, rotate
+the Navidrome password and update the container's secret/environment.
+
+The recent cron run purged two one-star tracks successfully, but Navidrome
+returned Subsonic error 50 for `startScan`, and the default `keep` playlist
+was not present. This indicates an account-permission/configuration issue, not
+a failed file purge.
+
+## Last.fm plugin and Flow behavior
+
+`kikusan/plugins/lastfm_similar.py` combines Last.fm recommendations with the
+Navidrome library:
+
+- Separates recommendations into Discover, Library, and new-release pools;
+  new releases use ListenBrainz.
+- Uses recent listening, optional seed artists, tag filters, genre selection,
+  deeper cuts, and Navidrome checks to avoid duplicate tracks.
+- Flow downloads can be grouped as a compilation with a shared album name and
+  `AlbumArtist=Varios Artistas`; the recommendation reason and genre are stored
+  in `COMMENT` and `GENRE`.
+- Plugin sync rebuilds its M3U after purge and cleans temporary
+  `recent_download` files.
+
+The manual smoke test is `kikusan/plugins/test_plugin.py`. It imports the
+plugin through `kikusan.plugins.lastfm_similar`, reads
+`LASTFM_API_KEY`/`LASTFM_USERNAME` and Navidrome credentials from the
+environment, and performs no network work during pytest collection. Do not
+put real credentials in this file.
+
+## Other fork features
+
+- Cron supports playlist, plugin, and YouTube Music Explore syncs, hooks, and
+  Deezer playlist/album sources. Deezer tracks are resolved to YouTube Music
+  before download.
+- Deezer and YouTube cover art handling includes square crops and embedded
+  artwork; temporary thumbnails are removed after embedding.
+- The web UI includes search, playlists, Explore, and queue workflows. See
+  `README.md` and the relevant code/tests for detailed endpoint behavior.
+- `kikusan/unavailable.py` records unavailable videos with a configurable
+  cooldown; `kikusan/replaygain.py` applies optional ReplayGain/R128 tags.
+- Metadata and lyrics lookups use SQLite caching. Lyrics lookup has
+  clean-metadata fallbacks for titles containing video labels or artist
+  prefixes.
+- `kikusan/reference_checker.py` protects files referenced by other playlists
+  or plugins, starred in Navidrome, or present in the configured keep playlist.
+
+## Useful code map
+
+- `kikusan/cron/config.py`, `kikusan/models/cron.py`: cron configuration and
+  validation.
+- `kikusan/cron/scheduler.py`, `kikusan/cron/sync.py`: scheduling and playlist
+  sync.
+- `kikusan/plugins/sync.py`: plugin sync and plugin rating purge.
+- `kikusan/navidrome.py`, `kikusan/reference_checker.py`: Navidrome API and
+  safe-delete checks.
+- `kikusan/metadata_enrichment.py`, `kikusan/tagging.py`, `kikusan/lyrics.py`:
+  tags, lyrics, and enrichment.
+- `kikusan/yt_dlp_wrapper.py`: extraction retries and cookie behavior.
+
+## Development and operations
+
+Run the focused tests for recent cron, purge, and metadata changes with:
+
+```bash
+uv run pytest tests/test_cron_sync.py tests/test_cron_config_urls.py \
+  tests/test_navidrome.py tests/test_metadata_enrichment.py
+```
+
+Run all tests with `uv run pytest tests`. Tests involving POSIX shell commands
+or Unix path expectations should be run in the Linux/Docker environment.
+
+Run all cron jobs once:
+
+```bash
+sudo docker compose exec kikusan-cron \
+  uv run kikusan cron --once --config /config/cron.yaml
+```
+
+After changing Python code used by the container, rebuild and restart it:
+
+```bash
+sudo docker compose build kikusan-cron
+sudo docker compose up -d kikusan-cron
+```

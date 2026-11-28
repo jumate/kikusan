@@ -1,0 +1,210 @@
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from kikusan.cron.state import PlaylistState, TrackState
+from kikusan.cron.sync import (
+    _fetch_youtube_tracks,
+    _purge_rated_tracks,
+    download_new_tracks,
+    sync_playlist,
+)
+from kikusan.models.cron import PlaylistConfig
+
+
+def test_fetch_youtube_tracks_uses_creator_before_uploader(monkeypatch):
+    config = SimpleNamespace(cookie_file_path=None)
+    monkeypatch.setattr("kikusan.cron.sync.get_config", lambda: config)
+    monkeypatch.setattr(
+        "kikusan.cron.sync.extract_info_with_retry",
+        lambda **_kwargs: {
+            "_type": "playlist",
+            "entries": [
+                {
+                    "id": "video-id",
+                    "title": "Bananarama - Cruel Summer",
+                    "creator": "London Records, BananaramaOfficial",
+                    "uploader": "London Records",
+                }
+            ],
+        },
+    )
+
+    assert _fetch_youtube_tracks("https://www.youtube.com/playlist?list=test") == [
+        ("video-id", "Bananarama - Cruel Summer", "London Records, BananaramaOfficial")
+    ]
+
+
+def test_download_new_tracks_applies_metadata_enrichment(tmp_path):
+    audio_path = tmp_path / "song.opus"
+    state = PlaylistState(
+        playlist_name="test",
+        url="https://music.youtube.com/playlist?list=test",
+        last_check="",
+        tracks=[],
+    )
+    config = SimpleNamespace(
+        data_dir=tmp_path,
+        unavailable_cooldown_hours=24,
+        cookie_file_path=None,
+        replaygain=False,
+    )
+
+    with (
+        patch("kikusan.config.get_config", return_value=config),
+        patch("kikusan.cron.sync.is_on_cooldown", return_value=False),
+        patch("kikusan.cron.sync.download", return_value=audio_path),
+        patch("kikusan.cron.sync.apply_download_metadata") as apply_metadata,
+    ):
+        result = download_new_tracks(
+            [("video-id", "Soldier Of Fortune (2009 Digital Remaster)", "Deep Purple")],
+            tmp_path,
+            "opus",
+            "%(title)s.%(ext)s",
+            state,
+        )
+
+    assert result == {"downloaded": 1, "skipped": 0, "failed": 0}
+    apply_metadata.assert_called_once_with(
+        audio_path, "Soldier Of Fortune (2009 Digital Remaster)", "Deep Purple"
+    )
+    assert state.tracks[0].file_path == str(audio_path)
+
+
+def test_purge_rated_tracks_deletes_audio_and_lyrics_but_keeps_state(tmp_path):
+    audio_path = tmp_path / "Artist - Song.opus"
+    lyrics_path = audio_path.with_suffix(".lrc")
+    audio_path.touch()
+    lyrics_path.touch()
+    state = PlaylistState(
+        playlist_name="test",
+        url="https://music.youtube.com/playlist?list=test",
+        last_check="",
+        tracks=[
+            TrackState(
+                video_id="video-id",
+                title="Song",
+                artist="Artist",
+                file_path=str(audio_path),
+                downloaded_at="",
+            )
+        ],
+    )
+    navidrome_client = Mock()
+    navidrome_client.get_songs_with_rating.return_value = [
+        {
+            "id": "song-id",
+            "path": str(audio_path),
+            "title": "Song",
+            "artist": "Artist",
+            "rating": 1,
+        }
+    ]
+
+    with (
+        patch(
+            "kikusan.navidrome.get_navidrome_client",
+            return_value=navidrome_client,
+        ),
+        patch(
+            "kikusan.cron.sync.get_navidrome_protection_cache",
+            return_value=SimpleNamespace(enabled=True),
+        ),
+        patch("kikusan.cron.sync.is_safe_to_delete", return_value=True),
+    ):
+        deleted = _purge_rated_tracks(state, tmp_path, 1)
+
+    assert deleted == 1
+    assert not audio_path.exists()
+    assert not lyrics_path.exists()
+    assert len(state.tracks) == 1
+    navidrome_client.trigger_scan.assert_called_once_with()
+
+
+def test_purge_rated_tracks_preserves_files_referenced_elsewhere(tmp_path):
+    audio_path = tmp_path / "Artist - Song.opus"
+    audio_path.touch()
+    state = PlaylistState(
+        playlist_name="test",
+        url="https://music.youtube.com/playlist?list=test",
+        last_check="",
+        tracks=[
+            TrackState(
+                video_id="video-id",
+                title="Song",
+                artist="Artist",
+                file_path=str(audio_path),
+                downloaded_at="",
+            )
+        ],
+    )
+    navidrome_client = Mock()
+    navidrome_client.get_songs_with_rating.return_value = [
+        {
+            "id": "song-id",
+            "path": str(audio_path),
+            "title": "Song",
+            "artist": "Artist",
+            "rating": 1,
+        }
+    ]
+
+    with (
+        patch(
+            "kikusan.navidrome.get_navidrome_client",
+            return_value=navidrome_client,
+        ),
+        patch(
+            "kikusan.cron.sync.get_navidrome_protection_cache",
+            return_value=SimpleNamespace(enabled=True),
+        ),
+        patch("kikusan.cron.sync.is_safe_to_delete", return_value=False),
+    ):
+        deleted = _purge_rated_tracks(state, tmp_path, 1)
+
+    assert deleted == 0
+    assert audio_path.exists()
+    navidrome_client.trigger_scan.assert_not_called()
+
+
+def test_sync_playlist_uses_configured_purge_rating(tmp_path):
+    playlist_config = PlaylistConfig(
+        name="test",
+        url="https://music.youtube.com/playlist?list=test",
+        sync=False,
+        schedule="0 6 * * *",
+        purge_rating=1,
+    )
+    state_dir = tmp_path / "state"
+    state = PlaylistState(
+        playlist_name="test",
+        url=playlist_config.url,
+        last_check="",
+        tracks=[],
+    )
+    config = SimpleNamespace(data_dir=tmp_path)
+
+    with (
+        patch("kikusan.cron.sync.get_config", return_value=config),
+        patch("kikusan.cron.sync.get_state_dir", return_value=state_dir),
+        patch("kikusan.cron.sync.fetch_current_tracks", return_value=[]),
+        patch("kikusan.cron.sync.load_state", return_value=state),
+        patch("kikusan.cron.sync.compare_tracks", return_value=([], [])),
+        patch(
+            "kikusan.cron.sync.download_new_tracks",
+            return_value={"downloaded": 0, "skipped": 0, "failed": 0},
+        ),
+        patch("kikusan.cron.sync._purge_rated_tracks", return_value=1) as purge,
+        patch("kikusan.cron.sync.update_m3u_playlist"),
+        patch("kikusan.cron.sync.save_state"),
+    ):
+        result = sync_playlist(
+            playlist_config,
+            tmp_path,
+            "opus",
+            "%(title)s.%(ext)s",
+            purge_rating=playlist_config.purge_rating,
+        )
+
+    assert result.deleted == 1
+    purge.assert_called_once_with(state, tmp_path, 1)

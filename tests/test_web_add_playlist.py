@@ -77,3 +77,5 @@ async def test_youtube_playlist_is_queued_without_cover_url(monkeypatch):
 
     assert result["track_count"] == 1
     assert queue_manager.jobs[0]["cover_url"] is None
+    assert queue_manager.jobs[0]["title"] == "Test Song"
+    assert queue_manager.jobs[0]["artist"] == "Test Artist"

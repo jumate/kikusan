@@ -1,6 +1,7 @@
 """Navidrome/Subsonic API client for protecting starred songs and playlists."""
 
 import hashlib
+import json
 import logging
 import os
 import secrets
@@ -146,6 +147,58 @@ class NavidromeClient:
         except Exception as e:
             logger.warning("Failed to fetch starred songs: %s", e)
             return []
+
+    def get_songs_with_rating(self, rating: int) -> list[dict]:
+        """Fetch all Navidrome songs with an exact user rating."""
+        try:
+            response = self.client.post(
+                f"{self.url}/auth/login",
+                json={"username": self.username, "password": self.password},
+                timeout=10,
+            )
+            response.raise_for_status()
+            token = response.json().get("token")
+            if not isinstance(token, str) or not token:
+                raise ValueError("Navidrome login response did not contain a token")
+
+            headers = {"X-ND-Authorization": f"Bearer {token}"}
+            rated_songs = []
+            start = 0
+            page_size = 500
+            while True:
+                response = self.client.get(
+                    f"{self.url}/api/song",
+                    params={
+                        "_start": start,
+                        "_end": start + page_size,
+                        "_sort": "title",
+                        "_order": "ASC",
+                        "_filters": json.dumps({"has_rating": True}),
+                    },
+                    headers=headers,
+                    timeout=15,
+                )
+                response.raise_for_status()
+                batch = response.json()
+                rated_songs.extend(
+                    song for song in batch if song.get("rating") == rating
+                )
+                if len(batch) < page_size:
+                    return rated_songs
+                start += page_size
+        except Exception as e:
+            logger.warning(
+                "Failed to fetch Navidrome songs rated %d stars: %s", rating, e
+            )
+            return []
+
+    def trigger_scan(self) -> None:
+        """Request a full Navidrome library scan."""
+        try:
+            self._make_request("startScan", params={"fullScan": "true"})
+            logger.info("Navidrome scan started")
+        except Exception as e:
+            logger.warning("Failed to start Navidrome scan: %s", e)
 
     def get_playlists(self) -> list[dict]:
         """

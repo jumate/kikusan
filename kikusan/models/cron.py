@@ -12,6 +12,7 @@ class PlaylistConfig(BaseModel):
     url: str
     sync: bool
     schedule: str
+    purge_rating: int | None = None
 
 
 class PluginInstanceConfig(BaseModel):

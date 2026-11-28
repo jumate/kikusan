@@ -11,6 +11,7 @@ from kikusan.config import get_config
 from kikusan.cron.config import PlaylistConfig
 from kikusan.cron.state import PlaylistState, TrackState, get_state_dir, load_state, save_state
 from kikusan.download import download
+from kikusan.metadata_enrichment import apply_download_metadata
 from kikusan.playlist import add_to_m3u, rebuild_m3u
 from kikusan.reference_checker import get_navidrome_protection_cache, is_safe_to_delete
 from kikusan.unavailable import is_on_cooldown, is_unavailable_error, record_unavailable
@@ -36,6 +37,7 @@ def sync_playlist(
     filename_template: str,
     organization_mode: str = "flat",
     use_primary_artist: bool = False,
+    purge_rating: int | None = None,
 ) -> SyncResult:
     """
     Synchronize a playlist with its configured source.
@@ -47,6 +49,7 @@ def sync_playlist(
         filename_template: Filename template for downloads
         organization_mode: File organization mode ("flat" or "album")
         use_primary_artist: Extract primary artist for folder (before feat., &, etc.)
+        purge_rating: Optionally delete playlist tracks with this Navidrome rating
 
     Returns:
         SyncResult with counts of operations performed
@@ -59,7 +62,7 @@ def sync_playlist(
     try:
         # Fetch current tracks from URL
         current_tracks = fetch_current_tracks(playlist_config.url)
-        if not current_tracks:
+        if not current_tracks and purge_rating is None:
             logger.warning("No tracks found in playlist: %s", playlist_config.name)
             return SyncResult(downloaded=0, skipped=0, deleted=0, failed=0)
 
@@ -97,10 +100,17 @@ def sync_playlist(
             use_primary_artist,
         )
 
-        # Remove old tracks if sync=true
         deleted_count = 0
+        if purge_rating is not None:
+            deleted_count = _purge_rated_tracks(
+                state, config.data_dir, purge_rating
+            )
+
+        # Remove old tracks if sync=true
         if playlist_config.sync and removed_tracks:
-            deleted_count = remove_old_tracks(removed_tracks, state, download_dir, config.data_dir)
+            deleted_count += remove_old_tracks(
+                removed_tracks, state, download_dir, config.data_dir
+            )
 
         # Update M3U playlist
         update_m3u_playlist(playlist_config.name, state, download_dir)
@@ -131,6 +141,105 @@ def sync_playlist(
     except Exception as e:
         logger.error("Sync failed for %s: %s", playlist_config.name, e)
         return SyncResult(downloaded=0, skipped=0, deleted=0, failed=1)
+
+
+def _purge_rated_tracks(
+    state: PlaylistState, data_dir: Path, rating: int
+) -> int:
+    """Delete locally downloaded tracks from this playlist with the exact rating."""
+    from kikusan.navidrome import (
+        NavidromeSong,
+        get_navidrome_client,
+        match_by_metadata,
+        normalize_string,
+    )
+
+    client = get_navidrome_client()
+    if not client:
+        logger.warning(
+            "Cannot purge %d-star tracks for %s: Navidrome is not configured",
+            rating,
+            state.playlist_name,
+        )
+        return 0
+
+    protection_cache = get_navidrome_protection_cache()
+    if not protection_cache.enabled:
+        logger.warning(
+            "Cannot purge %d-star tracks for %s: Navidrome protections unavailable",
+            rating,
+            state.playlist_name,
+        )
+        return 0
+
+    rated_songs = client.get_songs_with_rating(rating)
+    if not rated_songs:
+        return 0
+
+    deleted_count = 0
+    deleted_paths: set[Path] = set()
+    for song_data in rated_songs:
+        navidrome_song = NavidromeSong(
+            id=str(song_data.get("id", "")),
+            path=str(song_data.get("path", "")),
+            title=str(song_data.get("title", "")),
+            artist=str(song_data.get("artist", "")),
+        )
+        navidrome_basename = normalize_string(Path(navidrome_song.path).stem)
+
+        for track in state.tracks:
+            file_path = Path(track.file_path)
+            if file_path in deleted_paths or not file_path.is_file():
+                continue
+
+            path_matches = (
+                bool(navidrome_basename)
+                and normalize_string(file_path.stem) == navidrome_basename
+            )
+            metadata_matches = match_by_metadata(
+                track.artist, track.title, navidrome_song
+            )
+            if not path_matches and not metadata_matches:
+                continue
+
+            if not is_safe_to_delete(
+                file_path,
+                data_dir,
+                current_playlist_name=state.playlist_name,
+                navidrome_cache=protection_cache,
+                ignore_starred=True,
+            ):
+                logger.info(
+                    "Skipping purge of %s because another source or keep playlist references it",
+                    file_path.name,
+                )
+                break
+
+            try:
+                file_path.unlink()
+                deleted_paths.add(file_path)
+                deleted_count += 1
+                logger.info(
+                    "Purged %d-star track from %s: %s",
+                    rating,
+                    state.playlist_name,
+                    file_path.name,
+                )
+            except OSError as e:
+                logger.error("Failed to purge %s: %s", file_path, e)
+                break
+
+            try:
+                file_path.with_suffix(".lrc").unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                logger.warning("Failed to delete lyrics %s: %s", file_path, e)
+            break
+
+    if deleted_count:
+        client.trigger_scan()
+    return deleted_count
 
 
 def fetch_current_tracks(url: str) -> list[tuple[str, str, str]]:
@@ -173,7 +282,7 @@ def _fetch_youtube_tracks(url: str) -> list[tuple[str, str, str]]:
             # Single video, treat as one-item playlist
             video_id = info.get("id")
             title = info.get("title", "Unknown")
-            artist = info.get("artist") or info.get("uploader", "Unknown")
+            artist = info.get("artist") or info.get("creator") or info.get("uploader", "Unknown")
             return [(video_id, title, artist)]
 
         # Extract tracks from playlist
@@ -184,7 +293,7 @@ def _fetch_youtube_tracks(url: str) -> list[tuple[str, str, str]]:
                 continue
             video_id = entry.get("id")
             title = entry.get("title", "Unknown")
-            artist = entry.get("artist") or entry.get("uploader", "Unknown")
+            artist = entry.get("artist") or entry.get("creator") or entry.get("uploader", "Unknown")
             if video_id:
                 tracks.append((video_id, title, artist))
 
@@ -313,6 +422,8 @@ def download_new_tracks(
             )
 
             if audio_path:
+                apply_download_metadata(audio_path, title, artist)
+
                 # Add to state
                 track_state = TrackState(
                     video_id=video_id,

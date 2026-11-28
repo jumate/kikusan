@@ -26,6 +26,7 @@ def is_safe_to_delete(
     current_playlist_name: str | None = None,
     current_plugin_name: str | None = None,
     navidrome_cache: NavidromeProtectionCache | None = None,
+    ignore_starred: bool = False,
 ) -> bool:
     """
     Check if a file can be safely deleted without breaking other playlists/plugins.
@@ -40,6 +41,7 @@ def is_safe_to_delete(
         current_playlist_name: Name of the playlist requesting deletion (to exclude from check)
         current_plugin_name: Name of the plugin requesting deletion (to exclude from check)
         navidrome_cache: Optional Navidrome protection cache for batch operations
+        ignore_starred: Allow deleting a starred song when purging by rating
 
     Returns:
         True if safe to delete (no other references), False otherwise
@@ -111,7 +113,9 @@ def is_safe_to_delete(
                 # Continue checking other states
 
     # Check Navidrome protection
-    if not _check_navidrome_protection(file_path, navidrome_cache):
+    if not _check_navidrome_protection(
+        file_path, navidrome_cache, ignore_starred=ignore_starred
+    ):
         return False
 
     # No other references found, safe to delete
@@ -157,6 +161,7 @@ def _extract_metadata(file_path: Path) -> tuple[str, str]:
 def _check_navidrome_protection(
     file_path: Path,
     navidrome_cache: NavidromeProtectionCache | None = None,
+    ignore_starred: bool = False,
 ) -> bool:
     """
     Check if file is protected by Navidrome (starred or in keep playlist).
@@ -164,6 +169,7 @@ def _check_navidrome_protection(
     Args:
         file_path: Path to file to check
         navidrome_cache: Optional pre-fetched Navidrome protection cache
+        ignore_starred: Allow deletion despite a Navidrome star rating
 
     Returns:
         True if safe to delete (not protected)
@@ -187,21 +193,21 @@ def _check_navidrome_protection(
         # Extract metadata from file
         artist, title = _extract_metadata(file_path)
 
-        # Check starred songs
-        matched, reason = is_song_in_navidrome_list(
-            file_path,
-            artist,
-            title,
-            navidrome_cache.starred_songs,
-            "starred in Navidrome",
-        )
-        if matched:
-            logger.info(
-                "File %s is protected (%s), not deleting",
-                file_path.name,
-                reason,
+        if not ignore_starred:
+            matched, reason = is_song_in_navidrome_list(
+                file_path,
+                artist,
+                title,
+                navidrome_cache.starred_songs,
+                "starred in Navidrome",
             )
-            return False
+            if matched:
+                logger.info(
+                    "File %s is protected (%s), not deleting",
+                    file_path.name,
+                    reason,
+                )
+                return False
 
         # Check keep playlist
         matched, reason = is_song_in_navidrome_list(
@@ -230,18 +236,18 @@ def _check_navidrome_protection(
         # Extract metadata from file
         artist, title = _extract_metadata(file_path)
 
-        # Check starred songs
-        starred_songs = client.get_starred_songs()
-        matched, reason = is_song_in_navidrome_list(
-            file_path, artist, title, starred_songs, "starred in Navidrome"
-        )
-        if matched:
-            logger.info(
-                "File %s is protected (%s), not deleting",
-                file_path.name,
-                reason,
+        if not ignore_starred:
+            starred_songs = client.get_starred_songs()
+            matched, reason = is_song_in_navidrome_list(
+                file_path, artist, title, starred_songs, "starred in Navidrome"
             )
-            return False
+            if matched:
+                logger.info(
+                    "File %s is protected (%s), not deleting",
+                    file_path.name,
+                    reason,
+                )
+                return False
 
         # Check keep playlist
         keep_playlist_name = os.getenv("NAVIDROME_KEEP_PLAYLIST", "keep")

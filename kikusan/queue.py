@@ -11,6 +11,7 @@ from typing import Optional
 
 from kikusan.config import get_config
 from kikusan.download import download
+from kikusan.metadata_enrichment import apply_download_metadata
 from kikusan.models.queue import DownloadJob, JobStatus
 from kikusan.playlist import add_to_m3u
 
@@ -225,6 +226,9 @@ class QueueManager:
                     original_album=job.original_album,
                 ),
             )
+
+            if audio_path:
+                apply_download_metadata(audio_path, job.title, job.artist)
 
             # Si es pure_album y el usuario marcó mover a la raíz, lo movemos
             if audio_path and job.is_pure_album and job.move_to_root:

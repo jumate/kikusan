@@ -123,6 +123,7 @@ class CronScheduler:
                 filename_template=self.filename_template,
                 organization_mode=self.organization_mode,
                 use_primary_artist=self.use_primary_artist,
+                purge_rating=playlist_config.purge_rating,
             )
             success = True
 

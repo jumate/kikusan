@@ -8,6 +8,9 @@ playlists:
     url: https://music.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf
     sync: false
     schedule: "0 6 * * *"  # Daily at 06:00
+    # Optional: permanently delete tracks with exactly this Navidrome rating
+    # Requires NAVIDROME_URL, NAVIDROME_USER, and NAVIDROME_PASSWORD.
+    # purge_rating: 1
 
   # Another Deezer playlist example
   # deezer-favs-2:

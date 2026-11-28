@@ -19,6 +19,7 @@
 - **Playlist Support**: Download entire playlists from YouTube Music, YouTube, and Deezer
 - **Quick Download**: Search and download first match with a single command
 - **Automatic Lyrics**: Fetch and embed synchronized lyrics from lrclib.net (LRC format)
+- **Clean Music Tags**: Save song titles without video-title clutter and look up specific genres for queued downloads
 - **Web Interface**: Modern web UI with search, download, theme toggle, and format selection
 - **Docker Support**: Easy deployment with Docker and docker-compose
 - **Plugin System**: Extensible architecture for custom music sources

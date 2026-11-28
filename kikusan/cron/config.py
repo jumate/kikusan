@@ -73,6 +73,7 @@ def load_config(path: Path) -> CronConfig:
             url = config["url"]
             sync = config["sync"]
             schedule = config["schedule"]
+            purge_rating = config.get("purge_rating")
 
             # Validate types
             if not isinstance(url, str):
@@ -81,6 +82,14 @@ def load_config(path: Path) -> CronConfig:
                 raise ValueError(f"Playlist '{name}' sync must be a boolean")
             if not isinstance(schedule, str):
                 raise ValueError(f"Playlist '{name}' schedule must be a string")
+            if purge_rating is not None and (
+                not isinstance(purge_rating, int)
+                or isinstance(purge_rating, bool)
+                or not 1 <= purge_rating <= 5
+            ):
+                raise ValueError(
+                    f"Playlist '{name}' purge_rating must be an integer from 1 to 5"
+                )
 
             # Validate URL
             validate_url(url, name)
@@ -93,6 +102,7 @@ def load_config(path: Path) -> CronConfig:
                 url=url,
                 sync=sync,
                 schedule=schedule,
+                purge_rating=purge_rating,
             )
 
     # Load plugins (optional, defaults to empty)
