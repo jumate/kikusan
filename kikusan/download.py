@@ -1,7 +1,9 @@
 """Download functionality using yt-dlp."""
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, cast
 
 import yt_dlp
 
@@ -97,9 +99,9 @@ def _get_primary_artist(artist: str) -> str:
 def _get_pure_album_dir(
     output_dir: Path, 
     info: dict, 
-    album_artist: str = None, 
+    album_artist: str | None = None,
     nested_folders: bool = True, 
-    custom_album_name: str = None
+    custom_album_name: str | None = None
 ) -> Path:
     """Calculate the output directory for pure_album mode."""
     # Usamos el nombre custom o el del álbum original
@@ -133,9 +135,9 @@ def _get_output_path(
     filename_template: str,
     organization_mode: str,
     use_primary_artist: bool = False,
-    album_artist: str = None,
+    album_artist: str | None = None,
     nested_folders: bool = True,
-    custom_album_name: str = None,
+    custom_album_name: str | None = None,
 ) -> str:
     """
     Calculate output path based on organization mode.
@@ -209,12 +211,12 @@ def _get_ydl_opts(
     filename_template: str,
     organization_mode: str,
     info: dict,
-    progress_callback: callable = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
     use_primary_artist: bool = False,
     cookie_file: str | None = None,
-    album_artist: str = None,
+    album_artist: str | None = None,
     nested_folders: bool = True,
-    custom_album_name: str = None,
+    custom_album_name: str | None = None,
 ) -> dict:
     """Get common yt-dlp options."""
     # Calculate output path based on organization mode
@@ -318,8 +320,9 @@ def _compute_filename(info: dict, filename_template: str) -> str:
     with yt_dlp.YoutubeDL(
         {"outtmpl": filename_template, "trim_file_name": MAX_FILENAME_BYTES}
     ) as ydl:
-        filename = ydl.prepare_filename(info)
-    return yt_dlp.utils.sanitize_filename(filename)
+        filename = ydl.prepare_filename(cast(Any, info))
+    from yt_dlp.utils import sanitize_filename
+    return sanitize_filename(filename)
 
 
 def _file_exists(
@@ -329,9 +332,9 @@ def _file_exists(
     filename_template: str,
     organization_mode: str,
     use_primary_artist: bool = False,
-    album_artist: str = None,
+    album_artist: str | None = None,
     nested_folders: bool = True,
-    custom_album_name: str = None,
+    custom_album_name: str | None = None,
 ) -> Path | None:
     """Check if a file with the expected name already exists."""
     if organization_mode in ("flat", "pure_album"):
@@ -375,11 +378,11 @@ def _file_exists(
 def _apply_pure_album_tags(
     audio_path: Path, 
     is_compilation: bool, 
-    album_artist: str = None, 
-    custom_album_name: str = None,
-    original_album: str = None,
-    comment: str = None, # <-- AÑADIDO
-    genre: str = None # <-- AÑADIDO
+    album_artist: str | None = None,
+    custom_album_name: str | None = None,
+    original_album: str | None = None,
+    comment: str | None = None, # <-- AÑADIDO
+    genre: str | None = None # <-- AÑADIDO
 ) -> None:
     """Aplica COMPILATION, ALBUMARTIST y ORIGINALALBUM dependiendo del contexto."""
     try:
@@ -439,20 +442,20 @@ def download(
     audio_format: str = "opus",
     filename_template: str = DEFAULT_FILENAME_TEMPLATE,
     fetch_lyrics: bool = True,
-    progress_callback: callable = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
     organization_mode: str = "flat",
     use_primary_artist: bool = False,
     cookie_file: str | None = None,
     artists: list[str] | None = None,
     apply_replaygain: bool = False,
-    album_artist: str = None,
+    album_artist: str | None = None,
     nested_folders: bool = True,
-    custom_album_name: str = None,
+    custom_album_name: str | None = None,
     is_compilation: bool = False,
-    original_album: str = None,
-    comment: str = None, # <-- AÑADIDO
-    genre: str = None, # <-- AÑADIDO
-) -> Path:
+    original_album: str | None = None,
+    comment: str | None = None, # <-- AÑADIDO
+    genre: str | None = None, # <-- AÑADIDO
+) -> Path | None:
     """
     Download a track from YouTube Music.
 
@@ -595,8 +598,9 @@ def download(
             )
 
         # APLICAMOS EL RECORTE DE PORTADA AQUÍ
-        if info.get("thumbnail"):
-            _embed_cover_art(audio_path, info.get("thumbnail"))
+        thumbnail_url = info.get("thumbnail")
+        if isinstance(thumbnail_url, str):
+            _embed_cover_art(audio_path, thumbnail_url)
             _cleanup_thumbnail(audio_path) 
 
         # Fetch and save lyrics using ytmusicapi metadata for better matching
@@ -637,7 +641,7 @@ def download_url(
     cookie_file: str | None = None,
     apply_replaygain: bool = False,
     nested_folders: bool = True,
-) -> Path | list[Path]:
+) -> Path | list[Path] | None:
     """
     Download a track or playlist from a YouTube/YouTube Music URL.
 
@@ -718,7 +722,7 @@ def _download_single(
     cookie_file: str | None = None,
     apply_replaygain: bool = False,
     nested_folders: bool = True,
-) -> Path:
+) -> Path | None:
     """Download a single track.
 
     Records unavailable videos for cooldown before re-raising errors.
@@ -756,7 +760,7 @@ def _download_single(
             cookie_file,
             nested_folders=nested_folders,
         )
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL(cast(Any, ydl_opts)) as ydl:
             ydl.download([url])
     except Exception as e:
         # Record unavailable videos for cooldown, then re-raise
@@ -781,8 +785,9 @@ def _download_single(
             _apply_pure_album_tags(audio_path, is_compilation=is_comp, original_album=info.get("album"))
 
         # APLICAMOS EL RECORTE DE PORTADA
-        if info.get("thumbnail"):
-            _embed_cover_art(audio_path, info.get("thumbnail"))
+        thumbnail_url = info.get("thumbnail")
+        if isinstance(thumbnail_url, str):
+            _embed_cover_art(audio_path, thumbnail_url)
             _cleanup_thumbnail(audio_path) 
 
         if fetch_lyrics:
@@ -812,9 +817,9 @@ def _download_playlist(
     use_primary_artist: bool = False,
     cookie_file: str | None = None,
     apply_replaygain: bool = False,
-    album_artist: str = None,
+    album_artist: str | None = None,
     nested_folders: bool = True,
-    custom_album_name: str = None,
+    custom_album_name: str | None = None,
 ) -> list[Path]:
     """Download all tracks from a playlist."""
     entries = info.get("entries", [])
@@ -977,9 +982,9 @@ def _find_downloaded_file(
     filename_template: str,
     organization_mode: str,
     use_primary_artist: bool = False,
-    album_artist: str = None,
+    album_artist: str | None = None,
     nested_folders: bool = True,
-    custom_album_name: str = None,
+    custom_album_name: str | None = None,
 ) -> Path | None:
     """Find the downloaded audio file in the output directory."""
     if organization_mode in ("flat", "pure_album"):
