@@ -223,10 +223,18 @@ def _get_ydl_opts(
     )
 
     opts = {
-        "format": f"bestaudio[ext={audio_format}]/bestaudio[acodec*={audio_format}]/bestaudio/best",
+        "format": "bestaudio[acodec=opus]/bestaudio",
         "outtmpl": output_path,
         "color": "never",
         "trim_file_name": MAX_FILENAME_BYTES,
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["default", "-tv_downgraded"],
+            },
+            "youtubepot-bgutilhttp": {
+                "base_url": ["http://bgutil-provider:4416"],
+            },
+        },
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",

@@ -155,8 +155,8 @@ class TestGetYdlOptsTrimFileName:
         )
         assert opts["trim_file_name"] == MAX_FILENAME_BYTES
 
-    def test_sets_explicit_youtube_player_clients(self):
-        """yt-dlp opts pin YouTube clients for consistent Docker/host behavior."""
+    def test_sets_youtube_audio_and_token_provider_options(self):
+        """yt-dlp opts use Opus and the bgutil token provider."""
         output_dir = Path("/downloads")
         info = {"artist": "Test", "title": "Test Song"}
         opts = _get_ydl_opts(
@@ -166,11 +166,13 @@ class TestGetYdlOptsTrimFileName:
             organization_mode="flat",
             info=info,
         )
-        assert opts["extractor_args"]["youtube"]["player_client"] == [
-            "android",
-            "web",
-            "web_safari",
-        ]
+        assert opts["format"] == "bestaudio[acodec=opus]/bestaudio"
+        assert opts["extractor_args"] == {
+            "youtube": {"player_client": ["default", "-tv_downgraded"]},
+            "youtubepot-bgutilhttp": {
+                "base_url": ["http://bgutil-provider:4416"],
+            },
+        }
 
 
 class TestGetOutputPathTruncation:

@@ -129,6 +129,23 @@ def _is_youtube_url(url: str) -> bool:
     return host in {"youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be"}
 
 
+def _with_youtube_defaults(ydl_opts: dict[str, Any]) -> dict[str, Any]:
+    """Apply the shared YouTube format and token-provider options."""
+    opts = ydl_opts.copy()
+    opts["format"] = "bestaudio[acodec=opus]/bestaudio"
+
+    extractor_args = dict(opts.get("extractor_args") or {})
+    youtube_args = dict(extractor_args.get("youtube") or {})
+    youtube_args["player_client"] = ["default", "-tv_downgraded"]
+    extractor_args["youtube"] = youtube_args
+
+    pot_args = dict(extractor_args.get("youtubepot-bgutilhttp") or {})
+    pot_args["base_url"] = ["http://bgutil-provider:4416"]
+    extractor_args["youtubepot-bgutilhttp"] = pot_args
+    opts["extractor_args"] = extractor_args
+    return opts
+
+
 def _to_canonical_youtube_watch_url(url: str) -> str | None:
     """Convert music.youtube.com/youtu.be URLs to youtube.com watch URL when possible."""
     parsed = urlparse(url)
@@ -292,6 +309,8 @@ def extract_info_with_retry(
         from kikusan.config import get_config
 
         config = get_config()
+
+    ydl_opts = _with_youtube_defaults(ydl_opts)
 
     # Track statistics
     CookieUsageStats.increment_total()

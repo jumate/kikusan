@@ -910,6 +910,7 @@ async def add_playlist_to_queue(request: QueueAddPlaylistRequest, http_request: 
     config = get_config()
     tracks = []
     playlist_title = "Unknown Album"
+    cover_url: str | None = None
 
     try:
         if is_deezer_url(request.url):
@@ -920,7 +921,6 @@ async def add_playlist_to_queue(request: QueueAddPlaylistRequest, http_request: 
             import json
             import re
             
-            cover_url = None
             try:
                 match = re.search(r'/(?:playlist|album)/(\d+)', request.url)
                 item_id = match.group(1) if match else request.url.split('/')[-1]

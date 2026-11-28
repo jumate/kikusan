@@ -5,7 +5,8 @@ description = "Search and download music from YouTube Music with lyrics"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "yt-dlp[default]>=2025.12.8",
+    "yt-dlp[default,deno]>=2025.12.8",
+    "bgutil-ytdlp-pot-provider",
     "ytmusicapi>=1.8.0",
     "fastapi[standard]>=0.115.0",
     "typer>=0.15.0",

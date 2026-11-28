@@ -356,6 +356,10 @@ class TestExtractInfoWithRetry:
             "format": "bestaudio/best",
             "quiet": True,
             "no_warnings": True,
+            "extractor_args": {
+                "youtube": {"some_option": ["value"]},
+                "other_extractor": {"some_option": ["other_value"]},
+            },
         }
 
         extract_info_with_retry(
@@ -366,11 +370,21 @@ class TestExtractInfoWithRetry:
             config=config,
         )
 
-        # Verify custom options were passed through
+        # Verify YouTube defaults are applied and unrelated options are preserved
         call_args = mock_ydl_class.call_args[0][0]
-        assert call_args["format"] == "bestaudio/best"
+        assert call_args["format"] == "bestaudio[acodec=opus]/bestaudio"
         assert call_args["quiet"] is True
         assert call_args["no_warnings"] is True
+        assert call_args["extractor_args"] == {
+            "youtube": {
+                "some_option": ["value"],
+                "player_client": ["default", "-tv_downgraded"],
+            },
+            "other_extractor": {"some_option": ["other_value"]},
+            "youtubepot-bgutilhttp": {
+                "base_url": ["http://bgutil-provider:4416"],
+            },
+        }
 
 
 class TestCookieUsageStats:
