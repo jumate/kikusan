@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from kikusan.cron.state import PlaylistState, TrackState
+from kikusan.unavailable import load_unavailable, record_unavailable
 from kikusan.cron.sync import (
     _fetch_youtube_tracks,
     _purge_rated_tracks,
@@ -208,3 +209,118 @@ def test_sync_playlist_uses_configured_purge_rating(tmp_path):
 
     assert result.deleted == 1
     purge.assert_called_once_with(state, tmp_path, 1)
+
+
+UNAVAILABLE_ERROR = (
+    "ERROR: [youtube] video-id: Video unavailable. This video is not available"
+)
+
+
+def _throttle_config(tmp_path, **overrides):
+    config = SimpleNamespace(
+        data_dir=tmp_path,
+        unavailable_cooldown_hours=24,
+        cookie_file_path=None,
+        replaygain=False,
+        download_delay_seconds=0.0,
+        throttle_backoff_seconds=30.0,
+        throttle_max_streak=3,
+    )
+    for key, value in overrides.items():
+        setattr(config, key, value)
+    return config
+
+
+def _empty_state():
+    return PlaylistState(
+        playlist_name="test",
+        url="https://music.youtube.com/playlist?list=test",
+        last_check="",
+        tracks=[],
+    )
+
+
+def test_download_new_tracks_retries_unavailable_after_backoff(tmp_path):
+    audio_path = tmp_path / "song.opus"
+    state = _empty_state()
+    config = _throttle_config(tmp_path)
+    calls = {"n": 0}
+
+    def fake_download(**_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            record_unavailable(tmp_path, "video-id", UNAVAILABLE_ERROR)
+            raise RuntimeError(UNAVAILABLE_ERROR)
+        return audio_path
+
+    with (
+        patch("kikusan.config.get_config", return_value=config),
+        patch("kikusan.cron.sync.is_on_cooldown", return_value=False),
+        patch("kikusan.cron.sync.download", side_effect=fake_download),
+        patch("kikusan.cron.sync.apply_download_metadata"),
+        patch("kikusan.cron.sync.time.sleep") as sleep,
+    ):
+        result = download_new_tracks(
+            [("video-id", "Song", "Artist")],
+            tmp_path,
+            "opus",
+            "%(title)s.%(ext)s",
+            state,
+        )
+
+    assert result == {"downloaded": 1, "skipped": 0, "failed": 0}
+    assert calls["n"] == 2
+    sleep.assert_called_once_with(30.0)
+    assert load_unavailable(tmp_path) == {}
+
+
+def test_download_new_tracks_aborts_batch_on_unavailable_streak(tmp_path):
+    state = _empty_state()
+    config = _throttle_config(tmp_path, throttle_backoff_seconds=0.0)
+    tracks = [(f"vid-{n}", f"Song {n}", "Artist") for n in range(4)]
+    attempts = []
+
+    def fake_download(**kwargs):
+        attempts.append(kwargs["video_id"])
+        record_unavailable(tmp_path, kwargs["video_id"], UNAVAILABLE_ERROR)
+        raise RuntimeError(UNAVAILABLE_ERROR)
+
+    with (
+        patch("kikusan.config.get_config", return_value=config),
+        patch("kikusan.cron.sync.is_on_cooldown", return_value=False),
+        patch("kikusan.cron.sync.download", side_effect=fake_download),
+        patch("kikusan.cron.sync.apply_download_metadata"),
+        patch("kikusan.cron.sync.time.sleep") as sleep,
+    ):
+        result = download_new_tracks(
+            tracks, tmp_path, "opus", "%(title)s.%(ext)s", state
+        )
+
+    assert result == {"downloaded": 0, "skipped": 0, "failed": 3}
+    assert attempts == ["vid-0", "vid-0", "vid-1", "vid-1", "vid-2", "vid-2"]
+    assert load_unavailable(tmp_path) == {}
+    sleep.assert_not_called()
+
+
+def test_download_new_tracks_paces_between_downloads(tmp_path):
+    audio_path = tmp_path / "song.opus"
+    state = _empty_state()
+    config = _throttle_config(tmp_path, download_delay_seconds=2.5)
+
+    with (
+        patch("kikusan.config.get_config", return_value=config),
+        patch("kikusan.cron.sync.is_on_cooldown", return_value=False),
+        patch("kikusan.cron.sync.download", return_value=audio_path),
+        patch("kikusan.cron.sync.apply_download_metadata"),
+        patch("kikusan.cron.sync.time.sleep") as sleep,
+    ):
+        result = download_new_tracks(
+            [("a", "Song A", "Artist"), ("b", "Song B", "Artist")],
+            tmp_path,
+            "opus",
+            "%(title)s.%(ext)s",
+            state,
+        )
+
+    assert result == {"downloaded": 2, "skipped": 0, "failed": 0}
+    sleep.assert_called_once_with(2.5)

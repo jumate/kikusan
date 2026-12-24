@@ -136,6 +136,29 @@ plugin through `kikusan.plugins.lastfm_similar`, reads
 environment, and performs no network work during pytest collection. Do not
 put real credentials in this file.
 
+## Download pacing and throttling detection
+
+Large cron playlist syncs download tracks sequentially. Once YouTube decides a
+host is throttled, it answers `Video unavailable` for every following track,
+which used to record the whole tail of the batch as unavailable (and, after
+enough cycles, permanent).
+
+`kikusan/cron/sync.py` (`download_new_tracks`) now:
+
+- pauses `KIKUSAN_DOWNLOAD_DELAY_SECONDS` (default `3.0`) between tracks;
+- on a `Video unavailable` error, rolls back that record, pauses
+  `KIKUSAN_THROTTLE_BACKOFF_SECONDS` (default `30.0`) and retries the track
+  once; a successful retry also drops any stale cooldown record;
+- aborts the batch when `KIKUSAN_THROTTLE_MAX_STREAK` (default `3`) consecutive
+  tracks keep failing even after the retry, rolling back those records so the
+  remaining tracks stay pending for the next run.
+
+`kikusan/unavailable.py` exposes `get_unavailable_record` and
+`restore_unavailable_record` for that rollback. The plugin sync flow does not
+use this pacing yet.
+
+Focused tests: `tests/test_cron_sync.py` and `tests/test_config.py`.
+
 ## Other fork features
 
 - Cron supports playlist, plugin, and YouTube Music Explore syncs, hooks, and

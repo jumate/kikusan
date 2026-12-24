@@ -47,6 +47,29 @@ class TestConfigValidation:
             config = Config.from_env()
             assert config.unavailable_cooldown_hours == 168
 
+    def test_negative_download_delay_raises_error(self):
+        """Test that negative download delay raises ValueError."""
+        with patch.dict(os.environ, {"KIKUSAN_DOWNLOAD_DELAY_SECONDS": "-1"}):
+            with pytest.raises(
+                ValueError, match="KIKUSAN_DOWNLOAD_DELAY_SECONDS must be non-negative"
+            ):
+                Config.from_env()
+
+    def test_download_pacing_defaults(self):
+        """Test default pacing/throttling configuration."""
+        with patch.dict(os.environ, {}, clear=True):
+            config = Config.from_env()
+            assert config.download_delay_seconds == 3.0
+            assert config.throttle_backoff_seconds == 30.0
+            assert config.throttle_max_streak == 3
+
+    def test_negative_throttle_max_streak_uses_zero(self, caplog):
+        """Test that negative throttle max streak disables the batch abort."""
+        with patch.dict(os.environ, {"KIKUSAN_THROTTLE_MAX_STREAK": "-1"}):
+            config = Config.from_env()
+            assert config.throttle_max_streak == 0
+            assert "KIKUSAN_THROTTLE_MAX_STREAK is negative" in caplog.text
+
     def test_web_port_below_1_raises_error(self):
         """Test that web port below 1 raises ValueError."""
         with patch.dict(os.environ, {"KIKUSAN_WEB_PORT": "0"}):

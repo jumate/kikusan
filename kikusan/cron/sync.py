@@ -1,6 +1,7 @@
 """Playlist synchronization logic."""
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -14,7 +15,13 @@ from kikusan.download import download
 from kikusan.metadata_enrichment import apply_download_metadata
 from kikusan.playlist import add_to_m3u, rebuild_m3u
 from kikusan.reference_checker import get_navidrome_protection_cache, is_safe_to_delete
-from kikusan.unavailable import is_on_cooldown, is_unavailable_error, record_unavailable
+from kikusan.unavailable import (
+    get_unavailable_record,
+    is_on_cooldown,
+    is_unavailable_error,
+    record_unavailable,
+    restore_unavailable_record,
+)
 from kikusan.yt_dlp_wrapper import extract_info_with_retry
 
 logger = logging.getLogger(__name__)
@@ -376,6 +383,13 @@ def download_new_tracks(
     """
     Download new tracks and update state.
 
+    Downloads are paced with a pause between tracks. A "Video unavailable"
+    failure is treated as a throttling symptom first: the record is rolled back,
+    the loop pauses and the track is retried once. If several consecutive tracks
+    keep failing, the batch is aborted, rolling back those records, so the
+    remaining tracks are left pending for the next run instead of being marked
+    unavailable.
+
     Args:
         tracks: List of tuples (video_id, title, artist)
         download_dir: Download directory
@@ -392,9 +406,31 @@ def download_new_tracks(
     skipped = 0
     failed = 0
 
-    from kikusan.config import get_config
+    from kikusan.config import (
+        DEFAULT_DOWNLOAD_DELAY_SECONDS,
+        DEFAULT_THROTTLE_BACKOFF_SECONDS,
+        DEFAULT_THROTTLE_MAX_STREAK,
+        get_config,
+    )
     config = get_config()
     cooldown_hours = config.unavailable_cooldown_hours
+    delay_seconds = float(
+        getattr(config, "download_delay_seconds", DEFAULT_DOWNLOAD_DELAY_SECONDS)
+    )
+    backoff_seconds = float(
+        getattr(config, "throttle_backoff_seconds", DEFAULT_THROTTLE_BACKOFF_SECONDS)
+    )
+    max_unavailable_streak = int(
+        getattr(config, "throttle_max_streak", DEFAULT_THROTTLE_MAX_STREAK)
+    )
+
+    unavailable_streak = 0
+    # Records overwritten during the current unavailable streak, for rollback.
+    streak_records: list[tuple[str, dict | None]] = []
+
+    def _pause(seconds: float) -> None:
+        if seconds > 0:
+            time.sleep(seconds)
 
     for i, (video_id, title, artist) in enumerate(tracks, 1):
         # Check if video is on unavailable cooldown
@@ -408,42 +444,95 @@ def download_new_tracks(
 
         logger.info("[%d/%d] Downloading: %s - %s", i, len(tracks), artist, title)
 
-        try:
-            audio_path = download(
-                video_id=video_id,
-                output_dir=download_dir,
-                audio_format=audio_format,
-                filename_template=filename_template,
-                fetch_lyrics=True,
-                organization_mode=organization_mode,
-                use_primary_artist=use_primary_artist,
-                cookie_file=config.cookie_file_path,
-                apply_replaygain=config.replaygain,
-            )
+        previous_record = get_unavailable_record(config.data_dir, video_id)
+        succeeded = False
+        unavailable_error = False
 
-            if audio_path:
-                apply_download_metadata(audio_path, title, artist)
-
-                # Add to state
-                track_state = TrackState(
+        for attempt in (1, 2):
+            try:
+                audio_path = download(
                     video_id=video_id,
-                    title=title,
-                    artist=artist,
-                    file_path=str(audio_path),
-                    downloaded_at=datetime.now().isoformat(),
+                    output_dir=download_dir,
+                    audio_format=audio_format,
+                    filename_template=filename_template,
+                    fetch_lyrics=True,
+                    organization_mode=organization_mode,
+                    use_primary_artist=use_primary_artist,
+                    cookie_file=config.cookie_file_path,
+                    apply_replaygain=config.replaygain,
                 )
-                state.tracks.append(track_state)
-                downloaded += 1
-            else:
-                # download() returned None (file not found after download)
-                failed += 1
 
-        except Exception as e:
-            logger.error("Failed to download %s - %s: %s", artist, title, e)
-            failed += 1
-            # Record unavailable videos for cooldown
-            if is_unavailable_error(str(e)):
-                record_unavailable(config.data_dir, video_id, str(e), title=title, artist=artist)
+                if audio_path:
+                    apply_download_metadata(audio_path, title, artist)
+
+                    # Add to state
+                    track_state = TrackState(
+                        video_id=video_id,
+                        title=title,
+                        artist=artist,
+                        file_path=str(audio_path),
+                        downloaded_at=datetime.now().isoformat(),
+                    )
+                    state.tracks.append(track_state)
+                    downloaded += 1
+                    succeeded = True
+                else:
+                    # download() returned None (file not found after download)
+                    failed += 1
+
+                break
+
+            except Exception as e:
+                logger.error("Failed to download %s - %s: %s", artist, title, e)
+                is_unavailable = is_unavailable_error(str(e))
+
+                if is_unavailable and attempt == 1:
+                    # A lone "Video unavailable" inside a large batch is usually
+                    # YouTube throttling/bot heuristics, not a dead video: undo the
+                    # optimistic record, pause and retry once.
+                    logger.warning(
+                        "Possible YouTube throttling ('Video unavailable'); pausing "
+                        "%.0fs before retrying: %s - %s",
+                        backoff_seconds, artist, title,
+                    )
+                    restore_unavailable_record(config.data_dir, video_id, previous_record)
+                    _pause(backoff_seconds)
+                    continue
+
+                failed += 1
+                unavailable_error = is_unavailable
+                if is_unavailable:
+                    # Record unavailable videos for cooldown
+                    record_unavailable(
+                        config.data_dir, video_id, str(e), title=title, artist=artist
+                    )
+                break
+
+        if succeeded:
+            if previous_record is not None:
+                # Downloadable again: drop any stale cooldown record
+                restore_unavailable_record(config.data_dir, video_id, None)
+            unavailable_streak = 0
+            streak_records.clear()
+        elif unavailable_error:
+            unavailable_streak += 1
+            streak_records.append((video_id, previous_record))
+            if max_unavailable_streak and unavailable_streak >= max_unavailable_streak:
+                logger.warning(
+                    "Aborting batch after %d consecutive unavailable tracks: YouTube is "
+                    "likely throttling this host. %d track(s) left pending for the next run.",
+                    unavailable_streak,
+                    len(tracks) - i,
+                )
+                for failed_video_id, record in streak_records:
+                    restore_unavailable_record(config.data_dir, failed_video_id, record)
+                break
+        else:
+            unavailable_streak = 0
+            streak_records.clear()
+
+        if i < len(tracks):
+            _pause(delay_seconds)
 
     return {"downloaded": downloaded, "skipped": skipped, "failed": failed}
 

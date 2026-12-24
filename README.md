@@ -404,6 +404,9 @@ docker compose up -d
 | `YT_DLP_COOKIE_FILE`                 | `None`                            | Path to cookies.txt file for yt-dlp (optional)                  |
 | `KIKUSAN_MULTI_USER`                 | `false`                           | Enable per-user M3U playlists via `Remote-User` header          |
 | `KIKUSAN_UNAVAILABLE_COOLDOWN_HOURS` | `168`                             | Hours to wait before retrying unavailable videos (0 = disabled) |
+| `KIKUSAN_DOWNLOAD_DELAY_SECONDS`     | `3.0`                             | Pause in seconds between downloads in batch syncs (0 = disabled) |
+| `KIKUSAN_THROTTLE_BACKOFF_SECONDS`   | `30.0`                            | Pause before retrying a "Video unavailable" download (throttling) |
+| `KIKUSAN_THROTTLE_MAX_STREAK`        | `3`                               | Consecutive unavailable tracks before aborting the batch (0 = never) |
 
 ### Cookie Authentication
 
@@ -521,6 +524,8 @@ Kikusan automatically prevents repeated failed downloads of unavailable videos t
 **How it works:**
 
 When a video returns a "Video unavailable" error (distinct from authentication or network errors), Kikusan records the video ID with a timestamp in `{download_dir}/.kikusan/unavailable.json`. The video will be skipped during subsequent sync operations until the cooldown period expires.
+
+During batch syncs (cron playlists) the same error is first treated as a throttling symptom: downloads are paced, the failed track is retried once after a backoff pause, and the batch is aborted (rolling back those records) when several consecutive tracks keep failing, so the remaining tracks are retried on the next run. See `KIKUSAN_DOWNLOAD_DELAY_SECONDS`, `KIKUSAN_THROTTLE_BACKOFF_SECONDS` and `KIKUSAN_THROTTLE_MAX_STREAK`.
 
 ### Filename Length Safety
 

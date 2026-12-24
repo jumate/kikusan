@@ -453,3 +453,36 @@ def clear_expired(
         logger.info("Cleared %d expired unavailable entries", len(expired_ids))
 
     return len(expired_ids)
+
+
+def get_unavailable_record(data_dir: Path, video_id: str) -> dict | None:
+    """Return a copy of the unavailable record for a video, if any."""
+    data = load_unavailable(data_dir)
+    record = data.get(video_id)
+    return dict(record) if isinstance(record, dict) else None
+
+
+def restore_unavailable_record(
+    data_dir: Path,
+    video_id: str,
+    record: dict | None,
+) -> None:
+    """Restore (or drop, when record is None) a video's unavailable record.
+
+    Used to undo records created by failures that turn out to be transient
+    (e.g. YouTube throttling during a large batch) so they do not count as a
+    failed cycle.
+    """
+    data = load_unavailable(data_dir)
+    previous = data.get(video_id)
+
+    if record is None:
+        if video_id not in data:
+            return
+        del data[video_id]
+    else:
+        data[video_id] = record
+
+    save_unavailable(data_dir, data)
+    if isinstance(previous, dict) and previous.get("permanent"):
+        write_report(data_dir, data)

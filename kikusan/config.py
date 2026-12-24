@@ -15,6 +15,11 @@ DEFAULT_FILENAME_TEMPLATE = "%(artist,uploader)s - %(title)s"
 # We use 200 to leave room for the extension and intermediate files like .webp thumbnails.
 MAX_FILENAME_BYTES = 200
 
+# Pacing and throttling detection for batch downloads.
+DEFAULT_DOWNLOAD_DELAY_SECONDS = 3.0
+DEFAULT_THROTTLE_BACKOFF_SECONDS = 30.0
+DEFAULT_THROTTLE_MAX_STREAK = 3
+
 
 @dataclass
 class Config:
@@ -41,6 +46,9 @@ class Config:
     multi_user: bool = False
     replaygain: bool = False
     allow_ugc: bool = False
+    download_delay_seconds: float = DEFAULT_DOWNLOAD_DELAY_SECONDS
+    throttle_backoff_seconds: float = DEFAULT_THROTTLE_BACKOFF_SECONDS
+    throttle_max_streak: int = DEFAULT_THROTTLE_MAX_STREAK
     
 
     def effective_playlist_name(self, remote_user: str | None) -> str | None:
@@ -129,6 +137,32 @@ class Config:
                 f"KIKUSAN_WEB_PORT must be between 1 and 65535, got {web_port}"
             )
 
+        # Parse pacing between downloads (0 = no pause)
+        download_delay_seconds = float(os.getenv("KIKUSAN_DOWNLOAD_DELAY_SECONDS", "3.0"))
+        if download_delay_seconds < 0:
+            raise ValueError(
+                f"KIKUSAN_DOWNLOAD_DELAY_SECONDS must be non-negative, got {download_delay_seconds}"
+            )
+
+        # Parse pause used when a download fails with "Video unavailable"
+        throttle_backoff_seconds = float(
+            os.getenv("KIKUSAN_THROTTLE_BACKOFF_SECONDS", "30.0")
+        )
+        if throttle_backoff_seconds < 0:
+            raise ValueError(
+                "KIKUSAN_THROTTLE_BACKOFF_SECONDS must be non-negative, "
+                f"got {throttle_backoff_seconds}"
+            )
+
+        # Parse consecutive unavailable failures before aborting the batch (0 = never abort)
+        throttle_max_streak = int(os.getenv("KIKUSAN_THROTTLE_MAX_STREAK", "3"))
+        if throttle_max_streak < 0:
+            logger.warning(
+                "KIKUSAN_THROTTLE_MAX_STREAK is negative (%d), using 0 (batch abort disabled)",
+                throttle_max_streak,
+            )
+            throttle_max_streak = 0
+
         # Parse download directory first so data_dir can default under it
         download_dir = Path(os.getenv("KIKUSAN_DOWNLOAD_DIR", "./downloads"))
 
@@ -159,6 +193,9 @@ class Config:
             multi_user=multi_user,
             replaygain=replaygain,
             allow_ugc=allow_ugc,
+            download_delay_seconds=download_delay_seconds,
+            throttle_backoff_seconds=throttle_backoff_seconds,
+            throttle_max_streak=throttle_max_streak,
             ytmusic_cookie_file=os.getenv("YTMUSIC_COOKIE_FILE"),
         )
 
