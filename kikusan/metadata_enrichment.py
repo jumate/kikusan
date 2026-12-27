@@ -91,12 +91,39 @@ def _clean_download_title(title: str, artist: str) -> tuple[str, str, list[str]]
     return cleaned or original, clean_artist, comments
 
 
-def _append_comments(audio, comments: list[str]) -> None:
-    if not comments:
-        return
+_YOUTUBE_URL_RE = re.compile(
+    r"https?://(?:(?:www|music)\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]+"
+    r"|https?://youtu\.be/[A-Za-z0-9_-]+"
+)
 
+
+def _find_youtube_url(texts: list[str]) -> str | None:
+    for text in texts:
+        match = _YOUTUBE_URL_RE.search(text)
+        if match:
+            return match.group(0)
+    return None
+
+
+def _youtube_url_from_tags(audio) -> str | None:
+    for key in ("description", "purl"):
+        try:
+            values = audio.get(key, [])
+        except Exception:
+            continue
+        if isinstance(values, str):
+            values = [values]
+        url = _find_youtube_url([v for v in values if isinstance(v, str)])
+        if url:
+            return url
+    return None
+
+
+def _append_comments(audio, comments: list[str]) -> None:
     tags = getattr(audio, "tags", None)
     if isinstance(tags, ID3):
+        if not comments:
+            return
         frames = tags.getall("COMM")
         existing = {
             text.strip().casefold()
@@ -121,17 +148,29 @@ def _append_comments(audio, comments: list[str]) -> None:
     existing_comments = audio.get("comment", [])
     if isinstance(existing_comments, str):
         existing_comments = [existing_comments]
-    updated_comments = list(existing_comments)
-    existing = {
-        value.strip().casefold()
-        for value in updated_comments
-        if isinstance(value, str)
-    }
+    existing_comments = [
+        value for value in existing_comments
+        if isinstance(value, str) and value.strip()
+    ]
+
+    url = _find_youtube_url(existing_comments) or _youtube_url_from_tags(audio)
+
+    # Keep the YouTube URL and place the title annotations in front of it so
+    # they never replace the URL (e.g. "Remasterizado" before the watch link).
+    updated_comments = [
+        value for value in existing_comments
+        if not _YOUTUBE_URL_RE.search(value)
+    ]
+    existing = {value.strip().casefold() for value in updated_comments}
     for comment in comments:
         if comment.casefold() not in existing:
             updated_comments.append(comment)
             existing.add(comment.casefold())
-    audio["comment"] = updated_comments
+    if url:
+        updated_comments.append(url)
+
+    if updated_comments != existing_comments:
+        audio["comment"] = updated_comments
 
 
 def _lookup_itunes_genre(artist: str, title: str) -> str | None:

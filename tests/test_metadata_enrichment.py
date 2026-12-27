@@ -156,3 +156,57 @@ def test_apply_download_metadata_preserves_existing_specific_genre(monkeypatch, 
     assert result
     assert audio["title"] == ["Clean Title"]
     assert audio["genre"] == ["Rock"]
+
+def test_apply_download_metadata_puts_annotation_before_url(monkeypatch, tmp_path):
+    class FakeAudio(dict):
+        def save(self):
+            self.saved = True
+
+    url = "https://www.youtube.com/watch?v=abc12345678"
+    audio = FakeAudio(genre=["Rock"], comment=[url])
+    monkeypatch.setattr(metadata_enrichment, "File", lambda *_args, **_kwargs: audio)
+
+    result = metadata_enrichment.apply_download_metadata(
+        Path(tmp_path / "song.opus"),
+        "Deep Purple - Soldier Of Fortune (2009 Digital Remaster)",
+        "Deep Purple",
+    )
+
+    assert result
+    assert audio["comment"] == ["2009 Digital Remaster", url]
+
+
+def test_apply_download_metadata_recovers_url_from_description_tag(monkeypatch, tmp_path):
+    class FakeAudio(dict):
+        def save(self):
+            self.saved = True
+
+    url = "https://www.youtube.com/watch?v=abc12345678"
+    audio = FakeAudio(genre=["Rock"], description=[url])
+    monkeypatch.setattr(metadata_enrichment, "File", lambda *_args, **_kwargs: audio)
+
+    result = metadata_enrichment.apply_download_metadata(
+        Path(tmp_path / "song.opus"),
+        "Son Como Hormigas (Remasterizado)",
+        "Barón Rojo - Topic",
+    )
+
+    assert result
+    assert audio["comment"] == ["Remasterizado", url]
+
+
+def test_apply_download_metadata_backfills_url_when_comment_missing(monkeypatch, tmp_path):
+    class FakeAudio(dict):
+        def save(self):
+            self.saved = True
+
+    url = "https://www.youtube.com/watch?v=abc12345678"
+    audio = FakeAudio(genre=["Rock"], description=[url])
+    monkeypatch.setattr(metadata_enrichment, "File", lambda *_args, **_kwargs: audio)
+
+    result = metadata_enrichment.apply_download_metadata(
+        Path(tmp_path / "song.opus"), "Toca Madera", "Panzer - Topic"
+    )
+
+    assert result
+    assert audio["comment"] == [url]

@@ -44,8 +44,9 @@ sudo docker compose up -d kikusan-cron
 - Removes common channel branding from artist names and can infer an artist
   from a matching artist prefix in the downloaded title.
 - Removes trailing video labels and parenthetical title annotations from the
-  `TITLE` tag; parenthetical text is appended to `COMMENT`, preserving existing
-  comments.
+  `TITLE` tag; parenthetical text is placed in `COMMENT` in front of the
+  YouTube URL, which is preserved (and recovered from `description`/`purl` when
+  the `comment` tag lacks it).
 - Replaces generic/unknown genres when a specific genre is found, looking in
   this order: iTunes, Deezer, then MusicBrainz.
 - The cleaner changes audio tags, not the physical filename.
