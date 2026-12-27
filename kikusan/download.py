@@ -10,7 +10,12 @@ import yt_dlp
 from kikusan.config import DEFAULT_FILENAME_TEMPLATE, MAX_FILENAME_BYTES, get_config
 from kikusan.lyrics import get_lyrics_for_video, save_lyrics
 from kikusan.tags import write_multi_artist_tags
-from kikusan.unavailable import is_on_cooldown, is_unavailable_error, record_unavailable
+from kikusan.unavailable import (
+    is_on_cooldown,
+    is_unavailable_error,
+    record_unavailable,
+    restore_unavailable_record,
+)
 from kikusan.yt_dlp_wrapper import extract_info_with_retry
 from kikusan.tagging import _embed_cover_art  # <-- Importamos nuestra función
 
@@ -455,6 +460,7 @@ def download(
     original_album: str | None = None,
     comment: str | None = None, # <-- AÑADIDO
     genre: str | None = None, # <-- AÑADIDO
+    on_existing: Callable[[], None] | None = None,
 ) -> Path | None:
     """
     Download a track from YouTube Music.
@@ -536,6 +542,9 @@ def download(
     )
     if existing:
         logger.info("Skipping (exists): %s - %s", artist, title)
+        if on_existing is not None:
+            on_existing()
+        restore_unavailable_record(config.data_dir, video_id, None)
         return existing
 
     logger.info("Downloading: %s - %s", artist, title)
@@ -582,6 +591,8 @@ def download(
     )
 
     if audio_path:
+        restore_unavailable_record(config.data_dir, video_id, None)
+
         # Write multi-valued ARTISTS/ALBUMARTISTS tags if artists provided
         if artists:
             write_multi_artist_tags(audio_path, artists)
@@ -936,6 +947,8 @@ def _download_playlist(
             )
 
             if audio_path:
+                if video_id:
+                    restore_unavailable_record(config.data_dir, video_id, None)
                 downloaded.append(audio_path)
                 
                 if organization_mode == "pure_album":

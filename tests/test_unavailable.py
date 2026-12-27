@@ -13,6 +13,7 @@ from kikusan.unavailable import (
     get_cooldown_remaining,
     get_unavailable_file,
     is_on_cooldown,
+    is_rate_limited_error,
     is_unavailable_error,
     load_unavailable,
     record_unavailable,
@@ -69,6 +70,20 @@ class TestIsUnavailableError:
 
     def test_ignores_generic_errors(self):
         msg = "Download failed: HTTP Error 503"
+        assert is_unavailable_error(msg) is False
+
+    def test_ignores_rate_limit_wrapped_in_video_unavailable(self):
+        msg = (
+            "ERROR: [youtube] oqQUwei4cr0: Video unavailable. This content isn't "
+            "available, try again later. The current session has been rate-limited "
+            "by YouTube for up to an hour."
+        )
+        assert is_unavailable_error(msg) is False
+        assert is_rate_limited_error(msg) is True
+
+    def test_detects_http_429_as_rate_limit(self):
+        msg = "Download failed: HTTP Error 429: Too Many Requests"
+        assert is_rate_limited_error(msg) is True
         assert is_unavailable_error(msg) is False
 
     def test_empty_string(self):
@@ -191,6 +206,15 @@ class TestRecordUnavailable:
         data = load_unavailable(tmp_path)
         timestamp = datetime.fromisoformat(data["abc123"]["failed_at"])
         assert timestamp.tzinfo is not None
+
+    def test_rate_limit_error_is_not_recorded(self, tmp_path):
+        msg = (
+            "Video unavailable. This content isn't available, try again later. "
+            "The current session has been rate-limited by YouTube for up to an hour."
+        )
+        record_unavailable(tmp_path, "abc123", msg)
+
+        assert load_unavailable(tmp_path) == {}
 
 
 class TestIsOnCooldown:

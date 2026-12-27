@@ -8,7 +8,9 @@ from unittest.mock import patch, MagicMock
 import pytest
 from typer.testing import CliRunner
 
-from kikusan.cli import _migrate_legacy_data_dir, app
+from types import SimpleNamespace
+
+from kikusan.cli import _download_external_url, _migrate_legacy_data_dir, app
 
 
 class TestGlobalOptions:
@@ -144,6 +146,34 @@ class TestDownloadOptions:
         runner = CliRunner()
         result = runner.invoke(app, ["download", "--no-use-primary-artist", "--help"])
         assert result.exit_code == 0
+
+
+class TestExternalUrlCounting:
+    """Test downloaded/skipped accounting for external playlists."""
+
+    def test_existing_file_is_counted_as_skipped(self, tmp_path, capsys):
+        tracks = [SimpleNamespace(artist="Artist", name="Song", search_query="Artist Song")]
+        result = SimpleNamespace(video_id="video-id", title="Song", artist="Artist")
+        audio_path = tmp_path / "song.opus"
+
+        def fake_download(**kwargs):
+            kwargs["on_existing"]()
+            return audio_path
+
+        with (
+            patch("kikusan.cli.search", return_value=[result]),
+            patch("kikusan.cli.download", side_effect=fake_download),
+        ):
+            _download_external_url(
+                url="https://example.com/playlist",
+                output_dir=tmp_path,
+                audio_format="opus",
+                filename_template="%(title)s.%(ext)s",
+                fetch_lyrics=False,
+                get_tracks_from_url=lambda _url: tracks,
+            )
+
+        assert "0 downloaded, 1 skipped, 0 failed" in capsys.readouterr().out
 
 
 class TestWebOptions:

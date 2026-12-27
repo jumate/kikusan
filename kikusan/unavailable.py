@@ -50,7 +50,26 @@ UNAVAILABLE_PATTERNS = [
     r"This video is no longer available",
     r"This video does not exist",
     r"The uploader has not made this video available",
+    r"This video is only available to Music Premium members",    
 ]
+
+# Patterns indicating transient YouTube rate-limiting/throttling. These often
+# arrive wrapped in a "Video unavailable" message, so they must be checked
+# before UNAVAILABLE_PATTERNS and must never consume failed-cycle attempts.
+RATE_LIMIT_PATTERNS = [
+    r"rate-limited by YouTube",
+    r"rate limited by YouTube",
+    r"HTTP Error 429",
+    r"Too Many Requests",
+]
+
+
+def is_rate_limited_error(error_message: str) -> bool:
+    """Check if an error message indicates YouTube rate-limiting (transient)."""
+    for pattern in RATE_LIMIT_PATTERNS:
+        if re.search(pattern, error_message, re.IGNORECASE):
+            return True
+    return False
 
 
 def is_unavailable_error(error_message: str) -> bool:
@@ -65,6 +84,8 @@ def is_unavailable_error(error_message: str) -> bool:
     Returns:
         True if the error indicates the video is unavailable
     """
+    if is_rate_limited_error(error_message):
+        return False
     for pattern in UNAVAILABLE_PATTERNS:
         if re.search(pattern, error_message, re.IGNORECASE):
             return True
@@ -242,6 +263,13 @@ def record_unavailable(
         title: Optional track title for logging
         artist: Optional track artist for logging
     """
+    if is_rate_limited_error(error_message):
+        logger.warning(
+            "Ignoring rate-limit error for %s (transient, not counting as unavailable)",
+            video_id,
+        )
+        return
+
     data = load_unavailable(data_dir)
     previous = data.get(video_id)
     previous = previous if isinstance(previous, dict) else {}

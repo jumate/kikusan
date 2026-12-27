@@ -479,6 +479,12 @@ def _download_external_url(
         typer.echo(f"  Found: {yt_track.title} - {yt_track.artist}")
 
         try:
+            was_existing = False
+
+            def _mark_existing() -> None:
+                nonlocal was_existing
+                was_existing = True
+
             audio_path = download(
                 video_id=yt_track.video_id,
                 output_dir=output_dir,
@@ -488,14 +494,15 @@ def _download_external_url(
                 organization_mode=organization_mode,
                 use_primary_artist=use_primary_artist,
                 apply_replaygain=apply_replaygain,
+                on_existing=_mark_existing,
             )
 
             if audio_path:
                 downloaded_paths.append(audio_path)
-                if "Skipping" not in str(audio_path):
-                    downloaded += 1
-                else:
+                if was_existing:
                     skipped += 1
+                else:
+                    downloaded += 1
 
         except Exception as e:
             typer.echo(f"  Failed: {e}")

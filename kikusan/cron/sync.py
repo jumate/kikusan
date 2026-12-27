@@ -18,6 +18,7 @@ from kikusan.reference_checker import get_navidrome_protection_cache, is_safe_to
 from kikusan.unavailable import (
     get_unavailable_record,
     is_on_cooldown,
+    is_rate_limited_error,
     is_unavailable_error,
     record_unavailable,
     restore_unavailable_record,
@@ -442,11 +443,16 @@ def download_new_tracks(
             skipped += 1
             continue
 
-        logger.info("[%d/%d] Downloading: %s - %s", i, len(tracks), artist, title)
+        logger.info("[%d/%d] Checking: %s - %s", i, len(tracks), artist, title)
 
         previous_record = get_unavailable_record(config.data_dir, video_id)
         succeeded = False
         unavailable_error = False
+        was_existing = False
+
+        def _mark_existing() -> None:
+            nonlocal was_existing
+            was_existing = True
 
         for attempt in (1, 2):
             try:
@@ -460,6 +466,7 @@ def download_new_tracks(
                     use_primary_artist=use_primary_artist,
                     cookie_file=config.cookie_file_path,
                     apply_replaygain=config.replaygain,
+                    on_existing=_mark_existing,
                 )
 
                 if audio_path:
@@ -474,7 +481,10 @@ def download_new_tracks(
                         downloaded_at=datetime.now().isoformat(),
                     )
                     state.tracks.append(track_state)
-                    downloaded += 1
+                    if was_existing:
+                        skipped += 1
+                    else:
+                        downloaded += 1
                     succeeded = True
                 else:
                     # download() returned None (file not found after download)
@@ -485,22 +495,26 @@ def download_new_tracks(
             except Exception as e:
                 logger.error("Failed to download %s - %s: %s", artist, title, e)
                 is_unavailable = is_unavailable_error(str(e))
+                is_rate_limit = is_rate_limited_error(str(e))
+                is_throttle = is_unavailable or is_rate_limit
 
-                if is_unavailable and attempt == 1:
+                if is_throttle and attempt == 1:
                     # A lone "Video unavailable" inside a large batch is usually
                     # YouTube throttling/bot heuristics, not a dead video: undo the
                     # optimistic record, pause and retry once.
                     logger.warning(
-                        "Possible YouTube throttling ('Video unavailable'); pausing "
+                        "Possible YouTube throttling (%s); pausing "
                         "%.0fs before retrying: %s - %s",
+                        "rate-limited" if is_rate_limit else "Video unavailable",
                         backoff_seconds, artist, title,
                     )
-                    restore_unavailable_record(config.data_dir, video_id, previous_record)
+                    if is_unavailable:
+                        restore_unavailable_record(config.data_dir, video_id, previous_record)
                     _pause(backoff_seconds)
                     continue
 
                 failed += 1
-                unavailable_error = is_unavailable
+                unavailable_error = is_throttle
                 if is_unavailable:
                     # Record unavailable videos for cooldown
                     record_unavailable(
