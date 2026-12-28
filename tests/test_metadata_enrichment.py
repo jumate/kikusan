@@ -210,3 +210,56 @@ def test_apply_download_metadata_backfills_url_when_comment_missing(monkeypatch,
 
     assert result
     assert audio["comment"] == [url]
+
+def test_update_youtube_url_replaces_video_id_preserving_annotations(monkeypatch, tmp_path):
+    class FakeAudio(dict):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.tags = self
+            self.saved = False
+
+        def save(self):
+            self.saved = True
+
+    old_url = "https://www.youtube.com/watch?v=OLDID000001"
+    new_url = "https://www.youtube.com/watch?v=NEWID000001"
+    audio = FakeAudio(
+        comment=["2009 Digital Remaster", old_url],
+        description=[old_url],
+        purl=[old_url],
+        genre=["Rock"],
+    )
+    monkeypatch.setattr(metadata_enrichment, "File", lambda *_args, **_kwargs: audio)
+
+    changed = metadata_enrichment.update_youtube_url(
+        tmp_path / "song.opus", "NEWID000001"
+    )
+
+    assert changed
+    assert audio.saved
+    assert audio["comment"] == ["2009 Digital Remaster", new_url]
+    assert audio["description"] == [new_url]
+    assert audio["purl"] == [new_url]
+    assert audio["genre"] == ["Rock"]
+
+
+def test_update_youtube_url_does_not_add_url_to_files_without_one(monkeypatch, tmp_path):
+    class FakeAudio(dict):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.tags = self
+            self.saved = False
+
+        def save(self):
+            self.saved = True
+
+    audio = FakeAudio(comment=["Solo comentario"], genre=["Rock"])
+    monkeypatch.setattr(metadata_enrichment, "File", lambda *_args, **_kwargs: audio)
+
+    changed = metadata_enrichment.update_youtube_url(
+        tmp_path / "song.opus", "NEWID000001"
+    )
+
+    assert not changed
+    assert not audio.saved
+    assert audio["comment"] == ["Solo comentario"]

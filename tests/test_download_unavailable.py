@@ -239,3 +239,37 @@ class TestUnavailableCooldownError:
         msg = "Video xyz is on cooldown"
         err = UnavailableCooldownError(msg)
         assert str(err) == msg
+
+class TestDownloadExistingFileUpdatesUrl:
+    """When a file already exists, its YouTube URL follows the new video_id."""
+
+    @patch("kikusan.download.update_youtube_url")
+    @patch("kikusan.download._file_exists")
+    @patch("kikusan.download.extract_info_with_retry")
+    @patch("kikusan.download.get_config")
+    def test_updates_youtube_url_when_file_exists(
+        self, mock_config, mock_extract, mock_exists, mock_update, tmp_path
+    ):
+        mock_config.return_value = MagicMock(
+            unavailable_cooldown_hours=168,
+            cookie_file_path=None,
+            data_dir=tmp_path,
+        )
+        existing = tmp_path / "song.opus"
+        existing.write_bytes(b"")
+        mock_extract.return_value = {
+            "title": "Song",
+            "artist": "Artist",
+            "duration": 100,
+            "id": "NEWID000001",
+        }
+        mock_exists.return_value = existing
+
+        result = download(
+            video_id="NEWID000001",
+            output_dir=tmp_path,
+            fetch_lyrics=False,
+        )
+
+        assert result == existing
+        mock_update.assert_called_once_with(existing, "NEWID000001")

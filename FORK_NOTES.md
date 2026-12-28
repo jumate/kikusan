@@ -50,6 +50,11 @@ sudo docker compose up -d kikusan-cron
 - Replaces generic/unknown genres when a specific genre is found, looking in
   this order: iTunes, Deezer, then MusicBrainz.
 - The cleaner changes audio tags, not the physical filename.
+- When a playlist returns a new video_id for a song whose audio file already
+  exists, download() skips the download but updates the YouTube URL in the
+  existing file's comment/description/purl tags to the new ID
+  (update_youtube_url() in kikusan/metadata_enrichment.py), so the file
+  does not keep pointing at the old video.
 
 Cron playlist downloads call this from `kikusan/cron/sync.py`; queued web
 downloads call it from `kikusan/queue.py`. Cron metadata extraction prefers

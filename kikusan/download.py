@@ -9,6 +9,7 @@ import yt_dlp
 
 from kikusan.config import DEFAULT_FILENAME_TEMPLATE, MAX_FILENAME_BYTES, get_config
 from kikusan.lyrics import get_lyrics_for_video, save_lyrics
+from kikusan.metadata_enrichment import update_youtube_url
 from kikusan.tags import write_multi_artist_tags
 from kikusan.unavailable import (
     is_on_cooldown,
@@ -542,6 +543,9 @@ def download(
     )
     if existing:
         logger.info("Skipping (exists): %s - %s", artist, title)
+        # La playlist puede haber cambiado el video_id de una canción ya
+        # descargada: el audio no se toca, pero el enlace debe apuntar al nuevo.
+        update_youtube_url(existing, video_id)
         if on_existing is not None:
             on_existing()
         restore_unavailable_record(config.data_dir, video_id, None)
@@ -755,6 +759,8 @@ def _download_single(
     )
     if existing:
         logger.info("Skipping (exists): %s - %s", artist, title)
+        if video_id:
+            update_youtube_url(existing, video_id)
         return existing
 
     logger.info("Downloading: %s - %s", artist, title)
@@ -905,6 +911,8 @@ def _download_playlist(
             logger.info(
                 "[%d/%d] Skipping (exists): %s - %s", i, len(entries), artist, title
             )
+            if video_id:
+                update_youtube_url(existing, video_id)
             downloaded.append(existing)
             skipped += 1
             continue

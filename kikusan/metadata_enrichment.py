@@ -97,12 +97,59 @@ _YOUTUBE_URL_RE = re.compile(
 )
 
 
+_YOUTUBE_VIDEO_ID_RE = re.compile(
+    r"((?:youtube\.com/watch\?v=|youtu\.be/))[A-Za-z0-9_-]{11}"
+)
+
+
 def _find_youtube_url(texts: list[str]) -> str | None:
     for text in texts:
         match = _YOUTUBE_URL_RE.search(text)
         if match:
             return match.group(0)
     return None
+
+
+def update_youtube_url(file_path: Path | str, video_id: str) -> bool:
+    """Point the YouTube URL tags of an existing file at `video_id`.
+
+    Used when an already downloaded file is reused for a different video_id
+    (the playlist now references the same song with another video). Only the
+    id inside existing YouTube URLs (comment/description/purl) is replaced;
+    title annotations in the comment are preserved.
+    """
+    file_path = Path(file_path)
+    try:
+        audio = File(file_path, easy=True)
+        if audio is None or audio.tags is None:
+            return False
+
+        changed = False
+        for key in ("comment", "description", "purl"):
+            values = audio.get(key, [])
+            if isinstance(values, str):
+                values = [values]
+            updated = []
+            for value in values:
+                if not isinstance(value, str):
+                    updated.append(value)
+                    continue
+                new_value = _YOUTUBE_VIDEO_ID_RE.sub(
+                    lambda match: match.group(1) + video_id, value
+                )
+                if new_value != value:
+                    changed = True
+                updated.append(new_value)
+            if updated != values:
+                audio[key] = updated
+
+        if changed:
+            audio.save()
+            logger.info("Updated YouTube URL to %s for %s", video_id, file_path.name)
+        return changed
+    except Exception as error:
+        logger.warning("Failed to update YouTube URL for %s: %s", file_path.name, error)
+        return False
 
 
 def _youtube_url_from_tags(audio) -> str | None:
