@@ -559,3 +559,80 @@ def test_youtube_music_alternative_ids_disambiguates_by_artist():
     # Without artist the base-title match is ambiguous: do not guess.
     assert alternatives.resolve(url, "Todos Mirando", "dead-1") is None
 
+
+def test_fetch_youtube_tracks_aligns_ids_with_youtube_music_listing(monkeypatch):
+    from kikusan.cron.sync import _fetch_youtube_tracks
+
+    config = SimpleNamespace(cookie_file_path=None)
+    monkeypatch.setattr("kikusan.cron.sync.get_config", lambda: config)
+    monkeypatch.setattr(
+        "kikusan.cron.sync.extract_info_with_retry",
+        lambda **_kwargs: {
+            "_type": "playlist",
+            "entries": [
+                {"id": "dead-video-1", "title": "Amor Vertical (En Directo)", "uploader": "A"},
+                {"id": "same-video-2", "title": "Otra", "uploader": "B"},
+                {"id": "dead-video-3", "title": "Nunca M" + chr(0xe1) + "s (feat. Reincidentes)", "uploader": "C"},
+            ],
+        },
+    )
+    entries = [
+        ("good-video-1", "Amor Vertical (En Directo)"),
+        ("same-video-2", "Otra"),
+        ("good-video-3", "Nunca m" + chr(0xe1) + "s (feat. Fernando Madina & Reincidentes)"),
+    ]
+    monkeypatch.setattr("kikusan.cron.sync._youtube_music_entries", lambda _pid: entries)
+
+    tracks = _fetch_youtube_tracks(
+        "https://music.youtube.com/playlist?list=PLxxx"
+    )
+
+    assert [t[0] for t in tracks] == ["good-video-1", "same-video-2", "good-video-3"]
+
+
+def test_fetch_youtube_tracks_keeps_yt_dlp_ids_when_alignment_is_unexpected(monkeypatch):
+    from kikusan.cron.sync import _fetch_youtube_tracks
+
+    config = SimpleNamespace(cookie_file_path=None)
+    monkeypatch.setattr("kikusan.cron.sync.get_config", lambda: config)
+    monkeypatch.setattr(
+        "kikusan.cron.sync.extract_info_with_retry",
+        lambda **_kwargs: {
+            "_type": "playlist",
+            "entries": [{"id": "yt-dlp-1", "title": "Canci" + chr(0xf3) + "n", "uploader": "A"}],
+        },
+    )
+    # Different title at the same position: do not replace the id.
+    monkeypatch.setattr(
+        "kikusan.cron.sync._youtube_music_entries",
+        lambda _pid: [("other-id-1", "Otra cosa")],
+    )
+
+    tracks = _fetch_youtube_tracks("https://music.youtube.com/playlist?list=PLxxx")
+
+    assert [t[0] for t in tracks] == ["yt-dlp-1"]
+
+
+def test_fetch_youtube_tracks_ignores_alignment_for_non_playlist_urls(monkeypatch):
+    from kikusan.cron.sync import _fetch_youtube_tracks
+
+    config = SimpleNamespace(cookie_file_path=None)
+    monkeypatch.setattr("kikusan.cron.sync.get_config", lambda: config)
+    monkeypatch.setattr(
+        "kikusan.cron.sync.extract_info_with_retry",
+        lambda **_kwargs: {
+            "_type": "playlist",
+            "entries": [{"id": "yt-dlp-1", "title": "Song", "uploader": "A"}],
+        },
+    )
+    called = []
+    monkeypatch.setattr(
+        "kikusan.cron.sync._youtube_music_entries",
+        lambda pid: called.append(pid) or [("x", "Song")],
+    )
+
+    tracks = _fetch_youtube_tracks("https://example.com/listen?x=1")
+
+    assert [t[0] for t in tracks] == ["yt-dlp-1"]
+    assert called == []
+

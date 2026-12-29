@@ -191,6 +191,16 @@ already downloaded and `apply_download_metadata()` rewrote the title/URL of
 another song's file. The lookup now accepts only the exact name, a name with a
 suffix, or a name truncated to the byte limit.
 
+### Stable ids when reading a YouTube Music playlist
+
+`_fetch_youtube_tracks()` aligns the playlist entries with the listing
+YouTube Music shows (`ytmusicapi`, unauthenticated) before comparing them with
+the state: yt-dlp sometimes returns the id of a dead "video" where YouTube
+Music shows the playable song id for the same title. Without it every sync
+saw ~50 tracks as new and removed again (they were downloaded as "already
+exists" and re-appended to the state). Only entries whose title matches at the
+same position are replaced; anything unexpected keeps the yt-dlp id.
+
 Focused tests: `tests/test_cron_sync.py` and `tests/test_config.py`.
 
 ## Other fork features

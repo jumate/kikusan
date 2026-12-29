@@ -414,6 +414,66 @@ def fetch_current_tracks(url: str) -> list[tuple[str, str, str]]:
         return _fetch_youtube_tracks(url)
 
 
+_LOOSE_TITLE_RE = re.compile(r"[^a-z0-9]+")
+_FEAT_PAREN_RE = re.compile(
+    r"\s*[(\[]\s*(?:feat\.?|ft\.?|con)\b[^)\]]*[)\]]", re.IGNORECASE
+)
+
+
+def _loose_title(title: str) -> str:
+    text = unicodedata.normalize("NFKD", title or "")
+    text = "".join(c for c in text if not unicodedata.combining(c)).casefold()
+    return " ".join(_LOOSE_TITLE_RE.sub(" ", text).split())
+
+
+def _titles_compatible(left: str, right: str) -> bool:
+    a, b = _loose_title(left), _loose_title(right)
+    if not a or not b:
+        return False
+    if a == b or a.startswith(b) or b.startswith(a):
+        return True
+    a = _loose_title(_FEAT_PAREN_RE.sub("", left or ""))
+    b = _loose_title(_FEAT_PAREN_RE.sub("", right or ""))
+    return bool(a and b and a == b)
+
+
+def _youtube_music_entries(playlist_id: str) -> list[tuple[str, str]]:
+    """(videoId, title) of the playlist as YouTube Music shows it."""
+    try:
+        from ytmusicapi import YTMusic
+
+        playlist = YTMusic().get_playlist(playlist_id, limit=None) or {}
+    except Exception as exc:
+        logger.debug("Could not list YouTube Music playlist %s: %s", playlist_id, exc)
+        return []
+    return [
+        (track.get("videoId") or "", track.get("title") or "")
+        for track in playlist.get("tracks", [])
+    ]
+
+
+def _align_youtube_music_ids(
+    tracks: list[tuple[str, str, str]], playlist_id: str
+) -> list[tuple[str, str, str]]:
+    """Use the ids YouTube Music shows for the playlist entries.
+
+    yt-dlp sometimes returns the id of a dead "video" for a playlist entry
+    while YouTube Music shows another (playable) id for the same song. The
+    state stores the playable id, so without this every sync sees those tracks
+    as new and removed again. Only the entries whose title matches at the same
+    position are replaced; anything unexpected keeps the yt-dlp id.
+    """
+    entries = _youtube_music_entries(playlist_id)
+    if not entries or len(entries) != len(tracks):
+        return tracks
+    aligned = []
+    for (video_id, title, artist), (ytm_id, ytm_title) in zip(tracks, entries):
+        if ytm_id and ytm_id != video_id and _titles_compatible(title, ytm_title):
+            video_id = ytm_id
+        aligned.append((video_id, title, artist))
+    return aligned
+
+
 def _fetch_youtube_tracks(url: str) -> list[tuple[str, str, str]]:
     """Fetch tracks from YouTube/YouTube Music playlist."""
     config = get_config()
@@ -447,6 +507,10 @@ def _fetch_youtube_tracks(url: str) -> list[tuple[str, str, str]]:
             artist = entry.get("artist") or entry.get("creator") or entry.get("uploader", "Unknown")
             if video_id:
                 tracks.append((video_id, title, artist))
+
+        playlist_id = _youtube_music_playlist_id(url)
+        if playlist_id:
+            tracks = _align_youtube_music_ids(tracks, playlist_id)
 
         return tracks
 
