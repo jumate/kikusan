@@ -386,3 +386,140 @@ def test_download_new_tracks_paces_between_downloads(tmp_path):
 
     assert result == {"downloaded": 2, "skipped": 0, "failed": 0}
     sleep.assert_called_once_with(2.5)
+
+def test_download_new_tracks_uses_youtube_music_alternative_id(tmp_path):
+    audio_path = tmp_path / "song.opus"
+    state = _empty_state()
+    config = _throttle_config(tmp_path)
+    seen_ids = []
+
+    class FakeAlternatives:
+        def __init__(self):
+            pass
+
+        def resolve(self, playlist_url, title, bad_video_id):
+            assert playlist_url.endswith("list=test")
+            assert bad_video_id == "dead-video"
+            return "good-video"
+
+    def fake_download(**kwargs):
+        seen_ids.append(kwargs["video_id"])
+        if kwargs["video_id"] == "dead-video":
+            record_unavailable(tmp_path, "dead-video", UNAVAILABLE_ERROR)
+            raise RuntimeError(UNAVAILABLE_ERROR)
+        return audio_path
+
+    with (
+        patch("kikusan.config.get_config", return_value=config),
+        patch("kikusan.cron.sync.is_on_cooldown", return_value=False),
+        patch("kikusan.cron.sync.download", side_effect=fake_download),
+        patch("kikusan.cron.sync.apply_download_metadata"),
+        patch("kikusan.cron.sync.time.sleep"),
+        patch("kikusan.cron.sync.YoutubeMusicAlternativeIds", FakeAlternatives),
+    ):
+        result = download_new_tracks(
+            [("dead-video", "Say Yes", "Chayanne")],
+            tmp_path,
+            "opus",
+            "%(title)s.%(ext)s",
+            state,
+            playlist_url="https://music.youtube.com/playlist?list=test",
+        )
+
+    assert result == {"downloaded": 1, "skipped": 0, "failed": 0}
+    assert seen_ids == ["dead-video", "good-video"]
+    assert [track.video_id for track in state.tracks] == ["good-video"]
+    assert load_unavailable(tmp_path) == {}
+
+
+def test_download_new_tracks_without_alternative_keeps_unavailable_flow(tmp_path):
+    state = _empty_state()
+    config = _throttle_config(tmp_path, throttle_backoff_seconds=0.0)
+    attempts = []
+
+    class FakeAlternatives:
+        def __init__(self):
+            pass
+
+        def resolve(self, playlist_url, title, bad_video_id):
+            return None
+
+    def fake_download(**kwargs):
+        attempts.append(kwargs["video_id"])
+        record_unavailable(tmp_path, kwargs["video_id"], UNAVAILABLE_ERROR)
+        raise RuntimeError(UNAVAILABLE_ERROR)
+
+    with (
+        patch("kikusan.config.get_config", return_value=config),
+        patch("kikusan.cron.sync.is_on_cooldown", return_value=False),
+        patch("kikusan.cron.sync.download", side_effect=fake_download),
+        patch("kikusan.cron.sync.apply_download_metadata"),
+        patch("kikusan.cron.sync.time.sleep"),
+        patch("kikusan.cron.sync.YoutubeMusicAlternativeIds", FakeAlternatives),
+    ):
+        result = download_new_tracks(
+            [("dead-video", "Song", "Artist")],
+            tmp_path,
+            "opus",
+            "%(title)s.%(ext)s",
+            state,
+            playlist_url="https://music.youtube.com/playlist?list=test",
+        )
+
+    assert result == {"downloaded": 0, "skipped": 0, "failed": 1}
+    assert attempts == ["dead-video", "dead-video"]
+    assert "dead-video" in load_unavailable(tmp_path)
+
+
+def test_youtube_music_playlist_id_only_for_playlist_urls():
+    from kikusan.cron.sync import _youtube_music_playlist_id
+
+    assert _youtube_music_playlist_id(
+        "https://music.youtube.com/playlist?list=PL123"
+    ) == "PL123"
+    assert _youtube_music_playlist_id(
+        "https://www.youtube.com/playlist?list=PL123"
+    ) == "PL123"
+    assert _youtube_music_playlist_id("https://www.youtube.com/watch?v=abc") is None
+    assert _youtube_music_playlist_id("https://example.com/playlist?list=PL1") is None
+    assert _youtube_music_playlist_id("") is None
+
+
+def test_youtube_music_alternative_ids_resolves_by_title():
+    from kikusan.cron.sync import YoutubeMusicAlternativeIds
+
+    alternatives = YoutubeMusicAlternativeIds()
+
+    class FakeClient:
+        def get_playlist(self, playlist_id, limit=None):
+            assert playlist_id == "PL123"
+            return {
+                "tracks": [
+                    {"videoId": "dead-1", "title": "Amor Vertical (En Directo)"},
+                    {"videoId": "good-1", "title": "Amor Vertical (En Directo)"},
+                    {"videoId": "good-2", "title": "El Baile (feat. Perota Chingo)"},
+                ]
+            }
+
+        def get_song(self, video_id):
+            status = "OK" if video_id.startswith("good-") else "UNPLAYABLE"
+            return {"playabilityStatus": {"status": status}}
+
+    alternatives._client = FakeClient()
+
+    assert alternatives.resolve(
+        "https://music.youtube.com/playlist?list=PL123",
+        "Amor Vertical (En Directo)",
+        "dead-1",
+    ) == "good-1"
+    # Base-title fallback (parenthetical differences)
+    assert alternatives.resolve(
+        "https://music.youtube.com/playlist?list=PL123", "El Baile", "dead-2"
+    ) == "good-2"
+    # Unknown title
+    assert alternatives.resolve(
+        "https://music.youtube.com/playlist?list=PL123", "Nope", "dead-1"
+    ) is None
+    # Not a playlist url
+    assert alternatives.resolve("https://example.com", "El Baile", "dead-2") is None
+

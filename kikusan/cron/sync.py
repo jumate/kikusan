@@ -1,7 +1,10 @@
 """Playlist synchronization logic."""
 
 import logging
+import re
 import time
+import unicodedata
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -36,6 +39,109 @@ class SyncResult:
     skipped: int
     deleted: int
     failed: int
+
+
+
+def _youtube_music_playlist_id(url: str) -> str | None:
+    """Playlist id for a YouTube Music playlist URL; None for anything else."""
+    if not url:
+        return None
+    parsed = urllib.parse.urlparse(url)
+    if "youtube.com" not in (parsed.netloc or ""):
+        return None
+    if parsed.path.rstrip("/") != "/playlist":
+        return None
+    values = urllib.parse.parse_qs(parsed.query).get("list")
+    return values[0] if values else None
+
+
+def _normalize_title(title: str) -> str:
+    text = unicodedata.normalize("NFKD", title or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return " ".join(text.casefold().split())
+
+
+def _base_title(title: str) -> str:
+    return " ".join(re.sub(r"\s*[(\[].*?[)\]]", " ", title).split())
+
+
+class YoutubeMusicAlternativeIds:
+    """Resolves the playable id for a YouTube Music playlist entry.
+
+    yt-dlp can return, for some YouTube Music playlist entries, the id of a
+    "video" that is no longer available instead of the id of the song the
+    YouTube Music UI shows (same title). When a download fails as unavailable,
+    this resolver looks the playlist up with ytmusicapi and returns the
+    alternative id for the same title, if it is playable.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, list[tuple[str, str]]] = {}
+        self._playable: dict[str, bool] = {}
+        self._client = None
+
+    def _ytm(self):
+        if self._client is None:
+            from ytmusicapi import YTMusic
+
+            self._client = YTMusic()
+        return self._client
+
+    def _playlist_entries(self, playlist_id: str) -> list[tuple[str, str]]:
+        if playlist_id not in self._entries:
+            entries: list[tuple[str, str]] = []
+            try:
+                playlist = self._ytm().get_playlist(playlist_id, limit=None) or {}
+                for track in playlist.get("tracks", []):
+                    video_id = track.get("videoId")
+                    title = track.get("title") or ""
+                    if video_id and title:
+                        entries.append((title, video_id))
+            except Exception as exc:
+                logger.warning(
+                    "Could not list YouTube Music playlist %s for alternative ids: %s",
+                    playlist_id,
+                    exc,
+                )
+            self._entries[playlist_id] = entries
+        return self._entries[playlist_id]
+
+    def _is_playable(self, video_id: str) -> bool:
+        if video_id not in self._playable:
+            try:
+                song = self._ytm().get_song(video_id) or {}
+                status = (song.get("playabilityStatus") or {}).get("status")
+                self._playable[video_id] = status == "OK"
+            except Exception as exc:
+                logger.debug("YouTube Music get_song(%s) failed: %s", video_id, exc)
+                self._playable[video_id] = False
+        return self._playable[video_id]
+
+    def resolve(self, playlist_url: str, title: str, bad_video_id: str) -> str | None:
+        playlist_id = _youtube_music_playlist_id(playlist_url)
+        if not playlist_id:
+            return None
+        wanted = _normalize_title(title)
+        wanted_base = _base_title(wanted)
+        if not wanted:
+            return None
+
+        entries = self._playlist_entries(playlist_id)
+        for matcher in (
+            lambda other: _normalize_title(other) == wanted,
+            lambda other: _base_title(_normalize_title(other)) == wanted_base,
+        ):
+            candidates = [
+                video_id
+                for other_title, video_id in entries
+                if video_id != bad_video_id and matcher(other_title)
+            ]
+            if len(candidates) == 1 and self._is_playable(candidates[0]):
+                return candidates[0]
+            if candidates:
+                # Ambiguous or the candidate is not playable: do not guess.
+                return None
+        return None
 
 
 def sync_playlist(
@@ -106,6 +212,7 @@ def sync_playlist(
             state,
             organization_mode,
             use_primary_artist,
+            playlist_url=playlist_config.url,
         )
 
         deleted_count = 0
@@ -380,6 +487,7 @@ def download_new_tracks(
     state: PlaylistState,
     organization_mode: str = "flat",
     use_primary_artist: bool = False,
+    playlist_url: str | None = None,
 ) -> dict:
     """
     Download new tracks and update state.
@@ -399,6 +507,9 @@ def download_new_tracks(
         state: Playlist state to update
         organization_mode: File organization mode ("flat" or "album")
         use_primary_artist: Extract primary artist for folder (before feat., &, etc.)
+        playlist_url: Playlist URL; when it is a YouTube Music playlist, an
+            unavailable id returned by yt-dlp is retried with the playable id
+            for the same title from the YouTube Music playlist listing.
 
     Returns:
         Dict with counts: downloaded, skipped, failed
@@ -428,6 +539,11 @@ def download_new_tracks(
     unavailable_streak = 0
     # Records overwritten during the current unavailable streak, for rollback.
     streak_records: list[tuple[str, dict | None]] = []
+    alternatives = (
+        YoutubeMusicAlternativeIds()
+        if playlist_url and _youtube_music_playlist_id(playlist_url)
+        else None
+    )
 
     def _pause(seconds: float) -> None:
         if seconds > 0:
@@ -449,6 +565,7 @@ def download_new_tracks(
         succeeded = False
         unavailable_error = False
         was_existing = False
+        alternative_tried = False
 
         def _mark_existing() -> None:
             nonlocal was_existing
@@ -496,6 +613,21 @@ def download_new_tracks(
                 logger.error("Failed to download %s - %s: %s", artist, title, e)
                 is_unavailable = is_unavailable_error(str(e))
                 is_rate_limit = is_rate_limited_error(str(e))
+
+                if is_unavailable and alternatives is not None and not alternative_tried:
+                    alternative_tried = True
+                    alternative = alternatives.resolve(playlist_url, title, video_id)
+                    if alternative and alternative != video_id:
+                        logger.warning(
+                            "Video id %s is unavailable; retrying with the YouTube Music "
+                            "id %s: %s - %s",
+                            video_id, alternative, artist, title,
+                        )
+                        restore_unavailable_record(config.data_dir, video_id, previous_record)
+                        video_id = alternative
+                        previous_record = get_unavailable_record(config.data_dir, video_id)
+                        continue
+
                 is_throttle = is_unavailable or is_rate_limit
 
                 if is_throttle and attempt == 1:

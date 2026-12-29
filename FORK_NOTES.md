@@ -163,6 +163,23 @@ enough cycles, permanent).
 `restore_unavailable_record` for that rollback. The plugin sync flow does not
 use this pacing yet.
 
+### Unplayable ids in YouTube Music playlists
+
+yt-dlp occasionally returns, for a YouTube Music playlist entry, the id of a
+"video" that is no longer available instead of the id of the song that the
+YouTube Music UI shows for the same title (for example, `Amor Vertical (En
+Directo)`: yt-dlp returns the dead video id, the UI a playable song id). Those
+tracks fail as `Video unavailable`, and because the batch aborts after three
+consecutive failures the rest of the playlist stays pending forever.
+
+`kikusan/cron/sync.py` also has `YoutubeMusicAlternativeIds`: when a download
+fails as unavailable and the playlist URL is a YouTube Music playlist, it
+lists the playlist with `ytmusicapi` (unauthenticated) and looks up the
+alternative id for the same title (exact normalized title first, then without
+parentheticals; only when it is unique and `playabilityStatus == OK`). The
+track is retried with that id and the state stores it; if there is no
+alternative the usual backoff/streak logic applies unchanged.
+
 Focused tests: `tests/test_cron_sync.py` and `tests/test_config.py`.
 
 ## Other fork features
