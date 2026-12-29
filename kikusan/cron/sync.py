@@ -65,6 +65,15 @@ def _base_title(title: str) -> str:
     return " ".join(re.sub(r"\s*[(\[].*?[)\]]", " ", title).split())
 
 
+def _artist_keys(artist: str) -> set[str]:
+    """Comparable artist names: no '- Topic', split on separators."""
+    text = unicodedata.normalize("NFKD", artist or "")
+    text = "".join(c for c in text if not unicodedata.combining(c)).casefold()
+    text = text.split(" - topic")[0]
+    parts = re.split(r"\s*(?:,|;|&|/| feat\.? )\s*", text)
+    return {" ".join(p.split()) for p in parts if p.strip()}
+
+
 class YoutubeMusicAlternativeIds:
     """Resolves the playable id for a YouTube Music playlist entry.
 
@@ -76,7 +85,7 @@ class YoutubeMusicAlternativeIds:
     """
 
     def __init__(self) -> None:
-        self._entries: dict[str, list[tuple[str, str]]] = {}
+        self._entries: dict[str, list[tuple[str, str, list[str]]]] = {}
         self._playable: dict[str, bool] = {}
         self._client = None
 
@@ -87,16 +96,21 @@ class YoutubeMusicAlternativeIds:
             self._client = YTMusic()
         return self._client
 
-    def _playlist_entries(self, playlist_id: str) -> list[tuple[str, str]]:
+    def _playlist_entries(self, playlist_id: str) -> list[tuple[str, str, list[str]]]:
         if playlist_id not in self._entries:
-            entries: list[tuple[str, str]] = []
+            entries: list[tuple[str, str, list[str]]] = []
             try:
                 playlist = self._ytm().get_playlist(playlist_id, limit=None) or {}
                 for track in playlist.get("tracks", []):
                     video_id = track.get("videoId")
                     title = track.get("title") or ""
+                    artists = [
+                        str(a.get("name"))
+                        for a in (track.get("artists") or [])
+                        if isinstance(a, dict) and a.get("name")
+                    ]
                     if video_id and title:
-                        entries.append((title, video_id))
+                        entries.append((title, video_id, artists))
             except Exception as exc:
                 logger.warning(
                     "Could not list YouTube Music playlist %s for alternative ids: %s",
@@ -117,7 +131,13 @@ class YoutubeMusicAlternativeIds:
                 self._playable[video_id] = False
         return self._playable[video_id]
 
-    def resolve(self, playlist_url: str, title: str, bad_video_id: str) -> str | None:
+    def resolve(
+        self,
+        playlist_url: str,
+        title: str,
+        bad_video_id: str,
+        artist: str | None = None,
+    ) -> str | None:
         playlist_id = _youtube_music_playlist_id(playlist_url)
         if not playlist_id:
             return None
@@ -133,15 +153,31 @@ class YoutubeMusicAlternativeIds:
         ):
             candidates = [
                 video_id
-                for other_title, video_id in entries
+                for other_title, video_id, _artists in entries
                 if video_id != bad_video_id and matcher(other_title)
             ]
+            if len(candidates) > 1 and artist:
+                by_artist = [
+                    video_id
+                    for video_id in candidates
+                    if self._artist_matches(playlist_id, video_id, artist)
+                ]
+                if by_artist:
+                    candidates = by_artist
             if len(candidates) == 1 and self._is_playable(candidates[0]):
                 return candidates[0]
             if candidates:
                 # Ambiguous or the candidate is not playable: do not guess.
                 return None
         return None
+
+    def _artist_matches(self, playlist_id: str, video_id: str, artist: str) -> bool:
+        wanted = _artist_keys(artist)
+        for _title, entry_id, artists in self._playlist_entries(playlist_id):
+            if entry_id != video_id:
+                continue
+            return bool(wanted & _artist_keys(", ".join(artists)))
+        return False
 
 
 def sync_playlist(
@@ -616,7 +652,7 @@ def download_new_tracks(
 
                 if is_unavailable and alternatives is not None and not alternative_tried:
                     alternative_tried = True
-                    alternative = alternatives.resolve(playlist_url, title, video_id)
+                    alternative = alternatives.resolve(playlist_url, title, video_id, artist)
                     if alternative and alternative != video_id:
                         logger.warning(
                             "Video id %s is unavailable; retrying with the YouTube Music "

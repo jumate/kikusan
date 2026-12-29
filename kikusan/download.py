@@ -353,10 +353,18 @@ def _file_exists(
             if exact_path.exists():
                 return exact_path
 
-            # Check with glob for partial matches (handles long titles)
-            matches = list(target_dir.glob(f"{expected_name[:50]}*.{ext}"))
-            if matches:
-                return matches[0]
+            # Truncated names (older files cut at the byte limit) or names
+            # with a suffix. Never match on a shared prefix: with long
+            # artist lists different songs start with the same characters.
+            for candidate in target_dir.glob(f"*.{ext}"):
+                stem = candidate.stem
+                if stem.startswith(expected_name):
+                    return candidate
+                if (
+                    expected_name.startswith(stem)
+                    and len(stem.encode("utf-8")) >= MAX_FILENAME_BYTES - 10
+                ):
+                    return candidate
 
         return None
 

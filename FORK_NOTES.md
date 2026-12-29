@@ -176,9 +176,20 @@ consecutive failures the rest of the playlist stays pending forever.
 fails as unavailable and the playlist URL is a YouTube Music playlist, it
 lists the playlist with `ytmusicapi` (unauthenticated) and looks up the
 alternative id for the same title (exact normalized title first, then without
-parentheticals; only when it is unique and `playabilityStatus == OK`). The
+parentheticals; ties are disambiguated by artist; only when it is unique and
+`playabilityStatus == OK`). The
 track is retried with that id and the state stores it; if there is no
 alternative the usual backoff/streak logic applies unchanged.
+
+### File lookup no longer matches on a shared prefix
+
+`_file_exists()` in `kikusan/download.py` (flat/pure_album) used to match any
+file whose name started with the first 50 characters of the expected name.
+With long multi-artist names (for example `Marea, César Ramallo, … - `), every
+song of the batch shared those 50 characters, so a new song was taken as
+already downloaded and `apply_download_metadata()` rewrote the title/URL of
+another song's file. The lookup now accepts only the exact name, a name with a
+suffix, or a name truncated to the byte limit.
 
 Focused tests: `tests/test_cron_sync.py` and `tests/test_config.py`.
 

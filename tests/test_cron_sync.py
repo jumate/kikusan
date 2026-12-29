@@ -397,7 +397,7 @@ def test_download_new_tracks_uses_youtube_music_alternative_id(tmp_path):
         def __init__(self):
             pass
 
-        def resolve(self, playlist_url, title, bad_video_id):
+        def resolve(self, playlist_url, title, bad_video_id, artist=None):
             assert playlist_url.endswith("list=test")
             assert bad_video_id == "dead-video"
             return "good-video"
@@ -441,7 +441,7 @@ def test_download_new_tracks_without_alternative_keeps_unavailable_flow(tmp_path
         def __init__(self):
             pass
 
-        def resolve(self, playlist_url, title, bad_video_id):
+        def resolve(self, playlist_url, title, bad_video_id, artist=None):
             return None
 
     def fake_download(**kwargs):
@@ -522,4 +522,40 @@ def test_youtube_music_alternative_ids_resolves_by_title():
     ) is None
     # Not a playlist url
     assert alternatives.resolve("https://example.com", "El Baile", "dead-2") is None
+
+
+def test_youtube_music_alternative_ids_disambiguates_by_artist():
+    from kikusan.cron.sync import YoutubeMusicAlternativeIds
+
+    alternatives = YoutubeMusicAlternativeIds()
+
+    class FakeClient:
+        def get_playlist(self, playlist_id, limit=None):
+            return {
+                "tracks": [
+                    {"videoId": "dead-1", "title": "Todos Mirando", "artists": []},
+                    {
+                        "videoId": "good-1",
+                        "title": "Todos Mirando (feat. Barricada)",
+                        "artists": [{"name": "La Marmita"}, {"name": "Dikers"}],
+                    },
+                    {
+                        "videoId": "good-2",
+                        "title": "Todos mirando (con Vito Sinkope) (feat. Vito)",
+                        "artists": [{"name": "El Drogas"}],
+                    },
+                ]
+            }
+
+        def get_song(self, video_id):
+            status = "OK" if video_id.startswith("good-") else "UNPLAYABLE"
+            return {"playabilityStatus": {"status": status}}
+
+    alternatives._client = FakeClient()
+    url = "https://music.youtube.com/playlist?list=PL123"
+
+    assert alternatives.resolve(url, "Todos Mirando", "dead-1", "La Marmita - Topic") == "good-1"
+    assert alternatives.resolve(url, "Todos Mirando", "dead-1", "El Drogas") == "good-2"
+    # Without artist the base-title match is ambiguous: do not guess.
+    assert alternatives.resolve(url, "Todos Mirando", "dead-1") is None
 
