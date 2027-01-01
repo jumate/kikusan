@@ -28,6 +28,14 @@ from kikusan.tagging import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_canonical_network(tmp_path, monkeypatch):
+    """Desactiva la canonicalización de red para que los tests sean deterministas."""
+    monkeypatch.setenv("KIKUSAN_ARTIST_CANONICAL", "false")
+    monkeypatch.setenv("KIKUSAN_ARTIST_NOISE_JSON", str(tmp_path / "noise.json"))
+    monkeypatch.setenv("KIKUSAN_ARTIST_CANON_CACHE", str(tmp_path / "cache.json"))
+
+
 class TestExtractMetadata:
     """Tests for metadata extraction via mutagen."""
 

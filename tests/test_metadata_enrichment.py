@@ -6,6 +6,14 @@ from kikusan import metadata_enrichment
 from mutagen.id3 import COMM, ID3
 
 
+@pytest.fixture(autouse=True)
+def _no_canonical_network(tmp_path, monkeypatch):
+    """Evita consultas de red y usa una lista de ruido vacía en estos tests."""
+    monkeypatch.setenv("KIKUSAN_ARTIST_CANONICAL", "false")
+    monkeypatch.setenv("KIKUSAN_ARTIST_NOISE_JSON", str(tmp_path / "noise.json"))
+    monkeypatch.setenv("KIKUSAN_ARTIST_CANON_CACHE", str(tmp_path / "cache.json"))
+
+
 @pytest.mark.parametrize(
     ("title", "artist", "expected_title", "expected_artist", "expected_comment"),
     [
@@ -80,7 +88,8 @@ def test_apply_download_metadata_replaces_title_and_generic_genre(monkeypatch, t
 
     audio = FakeAudio(title=["Artist - Song (Official Video)"], genre=["Music"])
     monkeypatch.setattr(metadata_enrichment, "File", lambda *_args, **_kwargs: audio)
-    monkeypatch.setattr(metadata_enrichment, "get_music_genre", lambda *_: "rock")
+    # get_music_genre() ya devuelve el género normalizado (kikusan.genres)
+    monkeypatch.setattr(metadata_enrichment, "get_music_genre", lambda *_: "Rock")
 
     result = metadata_enrichment.apply_download_metadata(
         Path(tmp_path / "song.opus"),

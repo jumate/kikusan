@@ -10,6 +10,9 @@ import httpx
 from mutagen import File
 from mutagen.id3 import COMM, ID3
 
+from kikusan.artist_cleanup import limpiar_artista, resolve_artist
+from kikusan.genres import normalizar_genero
+
 logger = logging.getLogger(__name__)
 
 _MUSICBRAINZ_HEADERS = {
@@ -25,21 +28,16 @@ _TRAILING_VIDEO_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _TRAILING_PARENTHETICAL_RE = re.compile(r"\s*\(([^()]*)\)\s*$")
-_CHANNEL_PREFIX_RE = re.compile(r"^\s*official(?:[\s._-]+|$)", re.IGNORECASE)
-_CHANNEL_SUFFIX_RE = re.compile(
-    r"(?:(?<=\w)music(?:[\s._-]*official)?|[\s._-]*(?:official|vevo|topic))\s*$",
-    re.IGNORECASE,
-)
 
 
 def _clean_artist_name(artist: str) -> str:
-    """Remove common channel labels surrounding an artist name."""
-    cleaned = _CHANNEL_PREFIX_RE.sub("", artist.strip())
-    while True:
-        without_suffix = _CHANNEL_SUFFIX_RE.sub("", cleaned).strip(" ,._-")
-        if without_suffix == cleaned:
-            return cleaned
-        cleaned = without_suffix
+    """Remove common channel labels surrounding an artist name.
+
+    Delegates to the centralised cleaner (regex + blacklist from
+    ``artistas_ruido.json``) so download, tagging, retag and the proxies share
+    the same noise list.
+    """
+    return limpiar_artista(artist)
 
 
 def _artist_key(artist: str) -> str:
@@ -318,11 +316,23 @@ def _lookup_musicbrainz_genre(artist: str, title: str) -> str | None:
 
 
 def get_music_genre(artist: str, title: str) -> str | None:
-    """Look up a specific genre, preferring iTunes, then Deezer, then MusicBrainz."""
+    """Look up a specific genre, preferring iTunes, then Deezer, then MusicBrainz.
+
+    The provider name is normalised (see ``kikusan.genres``): translated to the
+    canonical Spanish name (``Alternativa y rock en español`` -> ``Rock
+    Español``) and generic junk (``People & Blogs``, ``Music``) discarded so the
+    next provider is tried.
+    """
     for lookup in (_lookup_itunes_genre, _lookup_deezer_genre, _lookup_musicbrainz_genre):
         genre = lookup(artist, title)
-        if genre:
-            return genre
+        if not genre:
+            continue
+        normalizado = normalizar_genero(genre)
+        if normalizado:
+            return normalizado
+        logger.info(
+            "Discarding generic genre %r for %s - %s", genre, artist, title
+        )
     logger.info("No genre found for %s - %s", artist, title)
     return None
 
@@ -334,6 +344,8 @@ def apply_download_metadata(file_path: Path | str, title: str, artist: str) -> b
     if not clean_title:
         logger.warning("Skipping metadata update for %s: song title is empty", file_path.name)
         return False
+
+    clean_artist = resolve_artist(clean_artist, clean_title, filename=file_path.name)
 
     try:
         audio = File(file_path, easy=True)
@@ -357,10 +369,18 @@ def apply_download_metadata(file_path: Path | str, title: str, artist: str) -> b
             else None
         )
         if genre:
-            audio["genre"] = [genre.title()]
+            audio["genre"] = [genre]
         elif specific_genres:
-            if len(specific_genres) != len(current_genres):
-                audio["genre"] = specific_genres
+            normalizados: list[str] = []
+            for value in specific_genres:
+                limpio = normalizar_genero(value)
+                if limpio and limpio not in normalizados:
+                    normalizados.append(limpio)
+            if normalizados:
+                if normalizados != current_genres:
+                    audio["genre"] = normalizados
+            elif current_genres:
+                del audio["genre"]
         elif current_genres:
             del audio["genre"]
         audio.save()

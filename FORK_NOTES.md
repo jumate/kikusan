@@ -48,7 +48,14 @@ sudo docker compose up -d kikusan-cron
   YouTube URL, which is preserved (and recovered from `description`/`purl` when
   the `comment` tag lacks it).
 - Replaces generic/unknown genres when a specific genre is found, looking in
-  this order: iTunes, Deezer, then MusicBrainz.
+  this order: iTunes, Deezer, then MusicBrainz. The provider name is normalised
+  with `kikusan.genres.normalizar_genero()`: translated to the canonical
+  Spanish genre (`Alternativa y rock en español` -> `Rock Español`, `Música
+  latina` -> `Latino`, `Pop/Rock` -> `Pop Rock`) and junk values
+  (`people & blogs`, `music`, `entertainment`...) discarded so the next
+  provider is tried. Existing specific genres in the file are translated the
+  same way. The table mirrors `TRADUCCION_GENEROS` in
+  `kikusan_config/rellenar_generos.py`; keep both in sync.
 - The cleaner changes audio tags, not the physical filename.
 - When a playlist returns a new video_id for a song whose audio file already
   exists, download() skips the download but updates the YouTube URL in the
@@ -59,6 +66,41 @@ sudo docker compose up -d kikusan-cron
 Cron playlist downloads call this from `kikusan/cron/sync.py`; queued web
 downloads call it from `kikusan/queue.py`. Cron metadata extraction prefers
 yt-dlp's `artist`, then `creator`, then `uploader`.
+
+### Centralised artist noise list and canonicalisation
+
+`kikusan/artist_cleanup.py` is the single implementation used by download
+(`metadata_enrichment.apply_download_metadata`), `tagging.py` and
+`retag.py`. The noise list lives in `kikusan_config/artistas_ruido.json`
+(`regex` + `canales`), shared read-only with `audiomuse-proxy` and
+`maestro-proxy` (env `RUIDO_JSON`, default `/data/artistas_ruido.json`).
+
+- Deterministic step (offline): strip the `regex` tokens/brackets and drop any
+  component of a multi-artist string that is in `canales`. A channel component
+  is removed and only the real artist is kept.
+- Artist inference: candidates are parsed from the title (`A - B`, `A "B"`,
+  `"B" A`, `A // B`, `(feat. X)`, `|` segments) and, when it is
+  `Artist - Title`, from the filename. Title-derived candidates are tried
+  before the current artist; when the current artist is a channel/empty and
+  nothing matches online, the first non-channel title/filename candidate is
+  used. Titles match fuzzily (difflib ratio >= 0.85) and trailing dots are
+  preserved (`U.D.O.`).
+- Canonical step (network, env `KIKUSAN_ARTIST_CANONICAL`, default true):
+  query Deezer (`q=<artista> <título>`), then MusicBrainz and iTunes (in that
+  order) only when the candidate is empty/channel-like (title-only lookup);
+  with a real-artist candidate only Deezer is used. Substitute only if the
+  result matches the candidate or the candidate is empty / channel-like.
+  Results are cached in `kikusan_config/artistas_canonico.json`
+  (`KIKUSAN_ARTIST_CANON_CACHE`). iTunes backs off 5 min on 429 and MusicBrainz
+  10 min on 429/503. Negative results are cached only when a provider answered
+  (not on network errors).
+- Multi-artist joining uses Navidrome's default separator `", "`; only clear
+  separators (`;`, `•`, `feat.`, `ft.`) are split, never `/`, `,` or `&`, so
+  names like `AC/DC`, `10,000 Maniacs` or `Derek & The Dominos` are not broken.
+  The `alias` map in `artistas_ruido.json` resolves one-to-one channels offline
+  for any title.
+- `retag.py` (in `kikusan_config`) also cleans the artist tags of existing
+  files; use `--dry-run` to preview and `--offline` to skip the network.
 
 Focused tests: `tests/test_metadata_enrichment.py` and
 `tests/test_cron_sync.py`.

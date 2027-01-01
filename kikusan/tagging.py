@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from PIL import Image
 
+from kikusan.artist_cleanup import resolve_artist
+
 logger = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = {".opus", ".mp3", ".flac"}
@@ -193,9 +195,14 @@ def _write_metadata_tags(file_path: Path, track, partial: PartialMetadata) -> bo
             wrote_any = _write_vorbis_tags(file_path, audio, track, partial)
         elif suffix == ".mp3":
             wrote_any = _write_id3_tags(file_path, audio, track, partial)
-        if track.artists and len(track.artists) > 1:
+        artistas = []
+        for nombre in (track.artists or []):
+            limpio = resolve_artist(nombre, track.title, filename=file_path.name)
+            if limpio and limpio not in artistas:
+                artistas.append(limpio)
+        if len(artistas) > 1:
             from kikusan.tags import write_multi_artist_tags
-            write_multi_artist_tags(file_path, track.artists)
+            write_multi_artist_tags(file_path, artistas)
             wrote_any = True
         if not partial.has_cover and track.thumbnail_url:
             if _embed_cover_art(file_path, track.thumbnail_url):
@@ -211,8 +218,10 @@ def _write_vorbis_tags(file_path: Path, audio, track, partial: PartialMetadata) 
         audio["title"] = [track.title]
         wrote = True
     if not partial.artist and track.artist:
-        audio["artist"] = [track.artist]
-        wrote = True
+        artist = resolve_artist(track.artist, track.title, filename=file_path.name)
+        if artist:
+            audio["artist"] = [artist]
+            wrote = True
     if not partial.album and track.album:
         audio["album"] = [track.album]
         wrote = True
@@ -228,8 +237,10 @@ def _write_id3_tags(file_path: Path, audio, track, partial: PartialMetadata) -> 
         tags.add(TIT2(encoding=3, text=[track.title]))
         wrote = True
     if not partial.artist and track.artist:
-        tags.add(TPE1(encoding=3, text=[track.artist]))
-        wrote = True
+        artist = resolve_artist(track.artist, track.title, filename=file_path.name)
+        if artist:
+            tags.add(TPE1(encoding=3, text=[artist]))
+            wrote = True
     if not partial.album and track.album:
         tags.add(TALB(encoding=3, text=[track.album]))
         wrote = True
